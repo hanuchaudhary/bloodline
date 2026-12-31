@@ -13,3 +13,10 @@ test "the live process table has rows" {
         assert v.len() > 10
     }
 }
+
+test "only agents and their children are kept for the adapters" {
+    let v = parse_procs("1 0 - /sbin/launchd\n5 1 - /opt/bin/codex\n6 5 - /bin/zsh\n7 6 - /bin/ls\n8 1 - /x/claude/versions/2.1\n")
+    let pids: Vec<u32> = []
+    for p in agent_procs(v) { pids.push(p.pid) }
+    assert pids == [5, 6, 8]
+}

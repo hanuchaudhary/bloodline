@@ -8,10 +8,14 @@ namespace notch
 const CODEX_TITLE_MS: u64 = 5000
 const CODEX_FIND_MS: u64 = 2000
 const CODEX_GATE_MS: u64 = 1000
+/// How long to trust the list of open threads; asking for it is the costly part of a poll.
+const CODEX_OWNERS_MS: u64 = 1000
 
 /// What earlier polls learned about each thread.
 pub struct CodexCache {
     tracks: Vec<notch.CodexTrack> = []
+    owners: Vec<notch.CodexOwner> = []
+    owners_ms: u64 = 0
     titles_ms: u64 = 0
     titles_stamp: u64 = 0
 }
@@ -49,14 +53,18 @@ struct CodexTrack {
 
 /// Appends every live Codex session to `out`.
 pub fn codex_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.CodexCache, mut out: Vec<notch.Session>) needs { std.sys.Fs, notch.PeekSys } {
-    let owners: Vec<notch.CodexOwner> = []
-    for p in procs {
-        let name = notch.project_name(p.command)
-        if name != "codex" && !name.starts_with("codex-") { continue }
-        for path in peek_open_files(p.pid, "/.codex/") {
-            if codex_owner(path, p.pid) is .Some(o) { codex_own(mut owners, o.clone()) }
+    if cache.owners_ms == 0 || now_ms >= cache.owners_ms + CODEX_OWNERS_MS || now_ms < cache.owners_ms {
+        cache.owners_ms = now_ms
+        cache.owners = []
+        for p in procs {
+            let name = notch.project_name(p.command)
+            if name != "codex" && !name.starts_with("codex-") { continue }
+            for path in peek_open_files(p.pid, "/.codex/") {
+                if codex_owner(path, p.pid) is .Some(o) { codex_own(mut cache.owners, o.clone()) }
+            }
         }
     }
+    let owners = cache.owners.clone()
     codex_collect(home, now_ms, procs, owners, mut cache, mut out)
 }
 

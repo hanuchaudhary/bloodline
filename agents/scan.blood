@@ -4,6 +4,7 @@ namespace notch
 
 /// Memory of all adapters between polls.
 pub struct ScanCaches {
+    /// Processes that may be agents, and their children.
     procs: Vec<notch.Proc> = []
     procs_at_ms: u64 = 0
     claude: notch.ClaudeCache = notch.ClaudeCache.new()
@@ -21,7 +22,7 @@ priv const POLL_QUIET_NS: u64 = 1_000_000_000
 /// One pass over all providers, most urgent first.
 pub fn scan_once(home: str, now_ms: u64, mut c: notch.ScanCaches) -> notch.Snapshot needs { std.sys.Fs, notch.PeekSys } {
     if now_ms >= c.procs_at_ms + PROCS_EVERY_MS || now_ms < c.procs_at_ms {
-        c.procs = list_procs()
+        c.procs = agent_procs(list_procs())
         c.procs_at_ms = now_ms
     }
     let out: Vec<notch.Session> = []
@@ -32,6 +33,24 @@ pub fn scan_once(home: str, now_ms: u64, mut c: notch.ScanCaches) -> notch.Snaps
     copilot_scan(home, now_ms, c.procs, mut c.copilot, mut out)
     sort_sessions(mut out)
     notch.Snapshot { sessions: move out }
+}
+
+/// The processes an adapter may ask about, so that polls do not search the whole table.
+pub fn agent_procs(all: [notch.Proc]) -> Vec<notch.Proc> {
+    let pids: Vec<u32> = []
+    for p in all {
+        for word in ["claude", "codex", "opencode", "copilot", "gemini", "node", "bun"] {
+            if p.command.contains(word) {
+                pids.push(p.pid)
+                break
+            }
+        }
+    }
+    let out: Vec<notch.Proc> = []
+    for p in all {
+        if pids.contains(p.pid) || pids.contains(p.ppid) { out.push(p.clone()) }
+    }
+    out
 }
 
 /// Urgent first; within one status, the most recent change first.

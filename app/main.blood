@@ -98,7 +98,7 @@ fn shell(a: App, mut sh: ui.app.Shell<Win, notch.Msg>) {
         sh.window_with(.Glass, "Notch glass", ui.app.WindowSpec {
             kind: .OverlayHud {
                 size: p
-                origin: .Some(ui.app.Point.new(mid - p.w / 2.0, top - p.h))
+                origin: .Some(ui.app.Point.new(mid - p.w / 2.0, top - p.h - if a.ui.has_notch { 0.0 } else { VIEW_PILL_TOP }))
                 ignores_mouse: true
                 // Below the shape, above the menu bar.
                 level: .Status
@@ -142,6 +142,8 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
         while r.next(mut a, shell, { id, a, mut v => if id is .Shape {
             // Between the resize and the present, so no frame shows the window off centre.
             place_window(a.screen)
+            let (dx, y) = ear_spot(a.ui)
+            show_spinner(spinning(a), a.calm, dx, y)
             draw_notch(a.ui, mut v)
         } }, { mut a, move m, mut c =>
             let now = ui.WindowHost.now_ns()
@@ -152,7 +154,11 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                 .Snap(s) => a.ui.snap = move s
                 .Tick => {
                     look_at_mac(mut a)
-                    if a.ui.expanded && !pointer_inside(a) { expand(mut a, false, now) }
+                    if a.ui.expanded && a.hover && !pointer_inside(a) {
+                        a.hover = false
+                        a.hover_ns = .None
+                        expand(mut a, false, now)
+                    }
                 }
                 .Hover(on) => if on != a.hover {
                     a.hover = on
@@ -176,8 +182,8 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                 }
                 .ShowSettings(on) => a.ui.settings_open = on
                 .SetLook(l) => {
+                    if a.ui.settings.look != l { a.glass_ns = now }
                     a.ui.settings.look = l
-                    a.glass_ns = now
                     keep(home, a.ui.settings)
                 }
                 .ToggleProvider(p) => {
@@ -194,6 +200,13 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
             }
             fit(mut a, now)
         }) {
+            let was = a.screen
+            look_at_mac(mut a)
+            if a.screen != was {
+                fit(mut a, ui.WindowHost.now_ns())
+                r.invalidate(.Shape)
+                r.wake_now()
+            }
             place_window(a.screen)
             let (dx, y) = ear_spot(a.ui)
             show_spinner(spinning(a), a.calm, dx, y)

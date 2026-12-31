@@ -199,3 +199,7 @@ test "the closed notch wakes only when its text or ears change" {
     assert next_change_ms(vt_app([vt_session("a", .Working, 4200)], false).ui) == 800
     assert next_change_ms(vt_app([vt_session("a", .Done, 7600)], false).ui) == 400
 }
+
+test "a finished session stops waking the closed notch after its hold" {
+    assert next_change_ms(vt_app([vt_session("a", .Done, 9000)], false).ui) == 30000
+}

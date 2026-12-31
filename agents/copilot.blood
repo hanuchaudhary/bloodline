@@ -4,8 +4,12 @@
 /// prompts to disk, so those show as working; questions and plan reviews are tool calls and are seen.
 namespace notch
 
+/// How long to trust the list of session folders and their locks.
+const COPILOT_LIST_MS: u64 = 1000
+
 /// What earlier polls learned about each session folder.
 pub struct CopilotCache {
+    listed_ms: u64 = 0
     tracks: Vec<notch.CopilotTrack> = []
 }
 
@@ -39,18 +43,22 @@ pub fn copilot_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notc
     }
     if pids.is_empty() { return }
     let root = std.path.join(home, ".copilot/session-state")
-    for t in mut cache.tracks { t.seen = false }
-    for e in std.sys.Fs.list(root) catch { std.sys.IoError { .. } => [] } {
-        if !(e.kind is .Dir) { continue }
-        let at = copilot_track(mut cache, e.name)
-        let dir = std.path.join(root, e.name)
-        copilot_locks(dir, mut cache.tracks[at])
-        let pid = copilot_owner(cache.tracks[at].locks, pids)
-        if pid == 0 { continue }
-        copilot_follow(dir, mut cache.tracks[at])
-        if copilot_session(cache.tracks[at], now_ms, pid) is .Some(s) { out.push(s.clone()) }
+    if cache.listed_ms == 0 || now_ms >= cache.listed_ms + COPILOT_LIST_MS || now_ms < cache.listed_ms {
+        cache.listed_ms = now_ms
+        for t in mut cache.tracks { t.seen = false }
+        for e in std.sys.Fs.list(root) catch { std.sys.IoError { .. } => [] } {
+            if !(e.kind is .Dir) { continue }
+            let at = copilot_track(mut cache, e.name)
+            copilot_locks(std.path.join(root, e.name), mut cache.tracks[at])
+        }
+        cache.tracks.retain { t => t.seen }
     }
-    cache.tracks.retain { t => t.seen }
+    for t in mut cache.tracks {
+        let pid = copilot_owner(t.locks, pids)
+        if pid == 0 { continue }
+        copilot_follow(std.path.join(root, t.id), mut t)
+        if copilot_session(t, now_ms, pid) is .Some(s) { out.push(s.clone()) }
+    }
 }
 
 priv fn copilot_track(mut cache: notch.CopilotCache, id: str) -> u64 {

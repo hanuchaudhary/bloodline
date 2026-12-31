@@ -113,30 +113,44 @@ static bool script_path(int pid, char *out, size_t cap) {
     return false;
 }
 
+// Name of a terminal device, such as `ttys003`. `devname_r` may search all of /dev, so it only runs when the usual name is wrong.
+static void tty_name(dev_t dev, char *out, size_t cap) {
+    char path[32];
+    struct stat st;
+    snprintf(path, sizeof path, "/dev/ttys%03d", minor(dev));
+    if (stat(path, &st) == 0 && st.st_rdev == dev) snprintf(out, cap, "%s", path + 5);
+    else devname_r(dev, S_IFCHR, out, (int)cap);
+}
+
 // One line per process: pid, parent pid, terminal or `-`, path. Replaces running `ps`.
 int64_t notch_ro_procs(uint8_t *out, size_t cap) {
-    int n = proc_listallpids(NULL, 0);
-    if (n <= 0) return -1;
-    int room = n + 64;
-    pid_t *pids = malloc((size_t)room * sizeof *pids);
-    if (!pids) return -1;
-    n = proc_listallpids(pids, room * (int)sizeof *pids);
+    // Unlike `proc_pidinfo`, this also gives the terminal of root's processes, such as the `login` above a shell.
+    int mib[3] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
+    size_t size = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0) return -1;
+    size += 64 * sizeof(struct kinfo_proc);
+    struct kinfo_proc *all = malloc(size);
+    if (!all) return -1;
+    if (sysctl(mib, 3, all, &size, NULL, 0) != 0) { free(all); return -1; }
     size_t len = 0;
-    for (int i = 0; i < n; i++) {
-        struct proc_bsdshortinfo s;
-        // The short form also answers for root's processes, such as the `login` above a shell.
-        if (proc_pidinfo(pids[i], PROC_PIDT_SHORTBSDINFO, 0, &s, sizeof s) < (int)sizeof s) continue;
-        char tty[32] = "-", path[PROC_PIDPATHINFO_MAXSIZE], line[sizeof path + 80];
-        struct proc_bsdinfo b;
-        if (proc_pidinfo(pids[i], PROC_PIDTBSDINFO, 0, &b, sizeof b) == (int)sizeof b && b.e_tdev != (uint32_t)-1)
-            devname_r((dev_t)b.e_tdev, S_IFCHR, tty, sizeof tty);
-        if (proc_pidpath(pids[i], path, sizeof path) <= 0) snprintf(path, sizeof path, "%s", s.pbsi_comm);
+    dev_t last = NODEV;
+    char tty[32] = "-";
+    for (size_t i = 0; i < size / sizeof *all; i++) {
+        pid_t pid = all[i].kp_proc.p_pid;
+        if (pid <= 0) continue;                     // The kernel
+        dev_t dev = all[i].kp_eproc.e_tdev;
+        if (dev != NODEV && dev != last) {
+            tty_name(dev, tty, sizeof tty);
+            last = dev;
+        }
+        char path[PROC_PIDPATHINFO_MAXSIZE], line[sizeof path + 80];
+        if (proc_pidpath(pid, path, sizeof path) <= 0) snprintf(path, sizeof path, "%s", all[i].kp_proc.p_comm);
         const char *name = strrchr(path, '/');
         name = name ? name + 1 : path;
-        if (!strcmp(name, "node") || !strcmp(name, "bun")) script_path(pids[i], path, sizeof path);
-        int got = snprintf(line, sizeof line, "%d %u %s %s", pids[i], s.pbsi_ppid, tty[0] ? tty : "-", path);
+        if (!strcmp(name, "node") || !strcmp(name, "bun")) script_path(pid, path, sizeof path);
+        int got = snprintf(line, sizeof line, "%d %d %s %s", pid, all[i].kp_eproc.e_ppid, dev != NODEV && tty[0] ? tty : "-", path);
         if (got <= 0 || strchr(path, '\n') || !append(out, cap, &len, line, (size_t)got)) continue;
     }
-    free(pids);
+    free(all);
     return (int64_t)len;
 }

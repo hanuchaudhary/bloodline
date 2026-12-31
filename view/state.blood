@@ -168,7 +168,8 @@ pub fn next_change_ms(s: notch.UiState) -> u64 {
         if !s.settings.shows(x.provider) || x.status is .Idle { continue }
         let age = if s.now_ms > x.since_ms { s.now_ms - x.since_ms } else { 0 }
         if x.status is .Done {
-            if age < DONE_HOLD_MS { wait = std.num.min<u64>(wait, DONE_HOLD_MS - age) }
+            if age >= DONE_HOLD_MS { continue }
+            wait = std.num.min<u64>(wait, DONE_HOLD_MS - age)
         }
         if age < 60_000 { wait = std.num.min<u64>(wait, 1000 - age % 1000) }
         else { wait = std.num.min<u64>(wait, 60_000 - age % 60_000) }

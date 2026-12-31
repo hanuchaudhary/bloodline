@@ -140,7 +140,7 @@ test "a held lock file ties a codex thread to its process" {
         std.sys.Fs.close(move held)?
         assert out.len() == 1 && out[0].pid == me && out[0].status == .Working
         out.clear()
-        codex_scan(home, now, procs, mut cache, mut out)
+        codex_scan(home, now + 1000, procs, mut cache, mut out)
         assert out.is_empty()
     }
 }
