@@ -31,6 +31,8 @@ final class NotchHostingView<Content: View>: NSHostingView<Content> {
 /// The window's content: holds the view at its fixed size, centred at the top, and reports the pointer.
 final class Stage: NSView {
     static let size = NSSize(width: 456, height: 640)
+    /// How far the window reaches above the screen. The screen's top row lies on a window's edge otherwise, which gets no events.
+    static let overhang: CGFloat = 4
 
     var onPointer: (NSPoint?) -> Void = { _ in }
     var host: NSView? {
@@ -48,7 +50,7 @@ final class Stage: NSView {
     }
 
     private func arrange() {
-        host?.frame = NSRect(x: (bounds.width - Self.size.width) / 2, y: bounds.height - Self.size.height, width: Self.size.width, height: Self.size.height)
+        host?.frame = NSRect(x: (bounds.width - Self.size.width) / 2, y: bounds.height - Self.overhang - Self.size.height, width: Self.size.width, height: Self.size.height)
     }
 
     override func updateTrackingAreas() {

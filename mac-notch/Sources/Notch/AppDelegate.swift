@@ -16,6 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var shrink: Task<Void, Never>?
     private var clock: Task<Void, Never>?
     private var pointerInside = false
+    /// The panel closed under the pointer, and stays closed until the pointer has left.
+    private var dismissed = false
+    /// Height of the page before, when a shorter one left the pointer outside: it still counts until the pointer is back.
+    private var reach: CGFloat?
+    private var openHeight: CGFloat = 0
     /// A menu of the panel is open, and the pointer may be on it.
     private var menuOpen = false
 
@@ -24,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.now = Self.now()
         model.onSettingsChange = { [store] in store.save($0) }
         model.onOpen = { [weak self] session in
+            self?.dismissed = true
             self?.model.isExpanded = false
             Jump.to(pid: session.pid)
         }
@@ -59,17 +65,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func pointer(at point: NSPoint?) {
         let inside = point.map { shapeRect.contains($0) } ?? false
-        guard inside != pointerInside else { return }
-        pointerInside = inside
-        hover?.cancel()
-        guard inside != model.isExpanded else { return }
-        if inside { open(after: .milliseconds(120)) } else { close(after: .milliseconds(300)) }
+        if inside != pointerInside {
+            pointerInside = inside
+            hover?.cancel()
+            hover = nil
+            if !inside {
+                dismissed = false
+                if model.isExpanded { close(after: .milliseconds(300)) }
+            }
+        }
+        // On every move, not only on entering, so that a missed event cannot keep the notch shut.
+        if inside, !model.isExpanded, !dismissed, hover == nil { open(after: .milliseconds(120)) }
+        if reach != nil, let point, shape(height: model.shapeSize.height).contains(point) {
+            reach = nil
+            layout()
+        }
     }
 
     private func open(after delay: Duration) {
         hover = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            if !Task.isCancelled { self?.expand() }
+            guard !Task.isCancelled, let self else { return }
+            hover = nil
+            expand()
         }
     }
 
@@ -84,8 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hover?.cancel()
         hover = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self, !pointerInside, !menuOpen else { return }
-            model.isExpanded = false
+            guard !Task.isCancelled, let self else { return }
+            hover = nil
+            if !pointerInside, !menuOpen { model.isExpanded = false }
         }
     }
 
@@ -125,10 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         earbuds.start()
     }
 
-    /// The black shape itself. The window can be larger: for the shadow, and while the panel closes.
-    private var shapeRect: NSRect {
-        let (window, shape) = (panel.frame.size, model.shapeSize)
-        return NSRect(x: (window.width - shape.width) / 2, y: window.height - shape.height, width: shape.width, height: shape.height)
+    /// Where the pointer counts as on the notch. The window is larger: for the shadow, and while the panel closes.
+    private var shapeRect: NSRect { shape(height: max(model.shapeSize.height, reach ?? 0)) }
+
+    /// The shape in the window, and all of the overhang: a pointer pushed against the screen's edge is exactly on it.
+    private func shape(height: CGFloat) -> NSRect {
+        let (window, width) = (panel.frame.size, model.shapeSize.width)
+        let bottom = window.height - Stage.overhang - height
+        return NSRect(x: (window.width - width) / 2, y: bottom, width: width, height: window.height - bottom + 1)
     }
 
     // MARK: Layout
@@ -145,14 +168,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Grows the window at once, and shrinks it when the closing animation is over.
     private func layout() {
-        let want = model.isExpanded ? model.expandedSize : model.collapsedSize
-        let have = panel.frame.size
+        var want = model.isExpanded ? model.expandedSize : model.collapsedSize
+        let (have, height) = (CGSize(width: panel.frame.width, height: panel.frame.height - Stage.overhang), model.shapeSize.height)
+        if !model.isExpanded {
+            (reach, openHeight) = (nil, 0)
+        } else {
+            if height < openHeight, pointerInside, !shape(height: height).contains(pointerInWindow) { reach = openHeight }
+            openHeight = height
+            if let reach { want.height = max(want.height, reach) }
+        }
         place(CGSize(width: max(want.width, have.width), height: max(want.height, have.height)))
         shrink?.cancel()
         if want.width < have.width || want.height < have.height {
             shrink = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(650))
-                if !Task.isCancelled { self?.place(want) }
+                guard !Task.isCancelled, let self else { return }
+                place(want)
+                // The window may have shrunk away from the pointer, which sends no event.
+                if pointerInside, !shapeRect.contains(pointerInWindow) { pointer(at: nil) }
             }
         }
         // Open, times count seconds. Closed, wake only when something on screen changes.
@@ -163,13 +196,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !Task.isCancelled, let self else { return }
             model.now = Self.now()
             // In case an exit event never came.
-            if pointerInside, !menuOpen, !shapeRect.contains(panel.convertPoint(fromScreen: NSEvent.mouseLocation)) { pointer(at: nil) }
+            guard !menuOpen, !shapeRect.contains(pointerInWindow) else { return }
+            if pointerInside { pointer(at: nil) }
+            else if model.isExpanded, hover == nil, !NSWorkspace.shared.isVoiceOverEnabled { close(after: .zero) }
         }
     }
 
+    private var pointerInWindow: NSPoint { panel.convertPoint(fromScreen: NSEvent.mouseLocation) }
+
     private func place(_ size: CGSize) {
         guard let frame = screen?.frame else { return }
-        let rect = NSRect(x: (frame.midX - size.width / 2).rounded(), y: frame.maxY - size.height, width: size.width, height: size.height)
+        let rect = NSRect(x: (frame.midX - size.width / 2).rounded(), y: frame.maxY - size.height, width: size.width, height: size.height + Stage.overhang)
         guard panel.frame != rect else { return }
         panel.setFrame(rect, display: true)
         // Otherwise the old picture shows for a frame, stretched to the new size.

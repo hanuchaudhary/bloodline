@@ -11,7 +11,7 @@ public struct NotchView: View {
     public var body: some View {
         let outline = model.outline
         ZStack(alignment: .top) {
-            Backdrop(model: model, outline: outline)
+            Backdrop(model: model)
             if model.isExpanded {
                 Panel(model: model).transition(Motion.content)
             } else if let ears = model.ears {
@@ -48,33 +48,50 @@ private struct Shadow: View {
 /// Black, or the dark Liquid Glass of Siri in macOS 27: black at the camera, clearing towards a bright lower edge.
 private struct Backdrop: View {
     let model: NotchModel
-    let outline: NotchShape
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
         let glass = model.settings.look == .glass && !opaque
         let clear = glass && model.isExpanded
-        let band = min(0.5, model.band / max(outline.height, 1))
+        let open = model.openOutline
         ZStack(alignment: .top) {
-            if glass {
-                Color.clear.glassEffect(clear ? .regular : .identity, in: outline)
+            if clear {
+                // At its final size from the start: only the clipping outline moves, so the glass is cut once.
+                Color.clear
+                    .glassEffect(.regular, in: open)
+                    .glassEffectTransition(.identity)
+                    .transaction { $0.animation = nil }
             }
             Color.black.opacity(clear ? 0 : 1)
+            if model.isExpanded {
+                Shade(outline: open, band: model.band, edge: contrast == .increased ? 0.9 : clear ? 0.42 : 0.2)
+                    .equatable()
+                    .transaction { $0.animation = nil }
+                    .transition(.opacity.animation(.easeOut(duration: 0.12)))
+            }
+        }
+    }
+}
+
+private struct Shade: View, Equatable {
+    let outline: NotchShape
+    let band: CGFloat
+    let edge: Double
+
+    var body: some View {
+        let height = outline.top + outline.height
+        let band = min(0.5, band / max(outline.height, 1))
+        ZStack(alignment: .top) {
             LinearGradient(
                 stops: [
                     .init(color: .black, location: 0), .init(color: .black, location: band),
                     .init(color: .black.opacity(0.8), location: band + (1 - band) * 0.45),
                     .init(color: .black.opacity(0.44), location: 1),
                 ], startPoint: .top, endPoint: .bottom)
-                .frame(height: outline.top + outline.height)
-            if model.isExpanded {
-                outline.stroke(
-                    LinearGradient(colors: [.clear, .white.opacity(contrast == .increased ? 0.9 : clear ? 0.42 : 0.2)], startPoint: .center, endPoint: .bottom),
-                    lineWidth: 1.5)
-                    .frame(height: outline.top + outline.height)
-            }
+            outline.stroke(LinearGradient(colors: [.clear, .white.opacity(edge)], startPoint: .center, endPoint: .bottom), lineWidth: 1.5)
         }
+        .frame(height: height)
     }
 }
 

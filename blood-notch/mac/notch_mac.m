@@ -47,12 +47,36 @@ uint32_t notch_mac_display(float *out, size_t len) {
     }
 }
 
+// Blood's view reacts to moves only, so a pointer that enters in one jump and stops would go unnoticed.
+@interface NotchEntry : NSResponder
+@end
+
+@implementation NotchEntry
+- (void)mouseEntered:(NSEvent *)e {
+    NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:e.locationInWindow modifierFlags:0
+                                      timestamp:e.timestamp windowNumber:e.windowNumber context:nil
+                                    eventNumber:0 clickCount:0 pressure:0];
+    if (move) [NSApp postEvent:move atStart:NO];
+}
+@end
+
+static void watch_entry(NSWindow *w) {
+    static NotchEntry *entry;
+    if (entry || !w.contentView) return;
+    entry = [NotchEntry new];
+    [w.contentView addTrackingArea:[[NSTrackingArea alloc]
+        initWithRect:NSZeroRect
+             options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+               owner:entry userInfo:nil]];
+}
+
 // Moves the window titled `Notch` so its top edge sits at `top`, centred on `mid`. Blood's own
 // call refuses a frame that lies wholly inside the menu bar.
 void notch_mac_place(float mid, float top) {
     @autoreleasepool {
         for (NSWindow *w in NSApp.windows) {
             if (![w.title isEqualToString:@"Notch"]) continue;
+            watch_entry(w);
             NSRect f = w.frame;
             NSPoint want = NSMakePoint(round(mid - f.size.width / 2), top - f.size.height);
             if (!NSEqualPoints(f.origin, want)) [w setFrameOrigin:want];

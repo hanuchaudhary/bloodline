@@ -66,7 +66,7 @@ struct Tile<Extra: View>: View {
         .padding(.trailing, 12)
         .frame(maxWidth: .infinity)
         .frame(height: Metrics.tile)
-        .background { Plate(isOn: false, isLit: model.hovered == title, shape: .rect(cornerRadius: 20, style: .continuous)) }
+        .background { Plate(isOn: false, isLit: model.hovered == title, shape: .rect(cornerRadius: 20, style: .continuous), radius: 20) }
         .contentShape(.rect(cornerRadius: 20, style: .continuous))
         .trackHover(model, title)
     }
@@ -100,21 +100,78 @@ struct Plate<S: InsettableShape>: View {
     let isOn: Bool
     let isLit: Bool
     let shape: S
+    var radius: CGFloat?
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(isOn: Bool, isLit: Bool, shape: S) { (self.isOn, self.isLit, self.shape) = (isOn, isLit, shape) }
+    init(isOn: Bool, isLit: Bool, shape: S, radius: CGFloat? = nil) {
+        (self.isOn, self.isLit, self.shape, self.radius) = (isOn, isLit, shape, radius)
+    }
 
     var body: some View {
         shape
-            .fill(.white.opacity(isOn ? 1 : isLit ? 0.15 : 0.1))
+            .fill(.white.opacity(isOn ? 1 : 0.1))
             .overlay {
                 shape.strokeBorder(
                     LinearGradient(colors: [.white.opacity(contrast == .increased ? 0.7 : 0.2), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom),
                     lineWidth: 0.75)
                     .opacity(isOn ? 0 : 1)
             }
-            .animation(.easeOut(duration: isLit ? 0.16 : 0.32), value: isLit)
+            .overlay { Highlight(level: isLit && !isOn ? 0.06 : 0, radius: radius) }
             .animation(Motion.reflow, value: isOn)
+    }
+}
+
+/// A veil of white that Core Animation fades in quickly and out slowly, so that the app draws nothing meanwhile.
+struct Highlight: NSViewRepresentable {
+    let level: Float
+    /// `nil` for a circle or capsule.
+    let radius: CGFloat?
+
+    func makeNSView(context: Context) -> HighlightView { HighlightView() }
+
+    func updateNSView(_ view: HighlightView, context: Context) {
+        view.radius = radius
+        view.level = level
+    }
+}
+
+final class HighlightView: NSView {
+    private let veil = CALayer()
+
+    var radius: CGFloat? {
+        didSet { if radius != oldValue { needsLayout = true } }
+    }
+    var level: Float = 0 {
+        didSet {
+            guard level != oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(level > oldValue ? 0.16 : 0.32)
+            CATransaction.setAnimationTimingFunction(.init(name: .easeOut))
+            veil.opacity = level
+            CATransaction.commit()
+        }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        veil.backgroundColor = CGColor(gray: 1, alpha: 1)
+        veil.opacity = 0
+        veil.cornerCurve = .continuous
+        layer?.addSublayer(veil)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        veil.frame = bounds
+        veil.cornerRadius = min(radius ?? .infinity, min(bounds.width, bounds.height) / 2)
+        CATransaction.commit()
     }
 }
 
@@ -139,9 +196,7 @@ struct HoverStyle: ButtonStyle {
         configuration.label
             .frame(maxWidth: .infinity)
             .contentShape(shape)
-            .background(shape.fill(.white.opacity(configuration.isPressed ? 0.14 : lit ? 0.08 : 0)))
-            .animation(.easeOut(duration: lit ? 0.16 : 0.32), value: lit)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .background { Highlight(level: configuration.isPressed ? 0.14 : lit ? 0.08 : 0, radius: radius) }
             .trackHover(model, id)
     }
 }

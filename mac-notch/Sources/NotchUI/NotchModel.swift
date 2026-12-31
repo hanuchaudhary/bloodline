@@ -180,6 +180,8 @@ import SwiftUI
 
     var outline: NotchShape { outline(expanded: isExpanded) }
 
+    var openOutline: NotchShape { outline(expanded: true) }
+
     private func outline(expanded: Bool) -> NotchShape {
         if expanded {
             return NotchShape(width: Metrics.panelWidth, height: panelHeight, radius: Metrics.radius, flare: hasNotch ? 12 : 0, isPill: !hasNotch)

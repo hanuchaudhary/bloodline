@@ -23,6 +23,8 @@ struct App {
     settle_ns: Option<u64> = .None
     hover: bool = false
     hover_ns: Option<u64> = .None
+    /// The panel closed under the pointer, and stays closed until the pointer has left.
+    dismissed: bool = false
     /// When the glass started to fade in.
     glass_ns: u64 = 0
     /// When `ui.now_ms` was last read.
@@ -30,7 +32,10 @@ struct App {
 }
 
 const MS: u64 = 1_000_000
-const OPEN_AFTER: u64 = 80 * MS
+/// How far the window and shape reach above the screen. A pointer pushed against the screen's top is exactly on its
+/// edge, which would otherwise be outside.
+const OVERHANG: f32 = 2.0
+const OPEN_AFTER: u64 = 120 * MS
 const CLOSE_AFTER: u64 = 300 * MS
 const SETTLE_AFTER: u64 = 650 * MS
 const GLASS_WAIT: u64 = 160 * MS
@@ -81,8 +86,9 @@ fn look_at_mac(mut a: App) needs { notch.MacSys } {
         a.ui.has_notch = d.has_notch
         if d.has_notch {
             a.ui.notch_w = d.notch_w
-            a.ui.notch_h = d.notch_h
+            a.ui.notch_h = d.notch_h + OVERHANG
         }
+        if d.has_notch { a.screen.y += OVERHANG }
     }
 }
 
@@ -92,6 +98,11 @@ fn pointer_inside(a: App) -> bool needs { notch.MacSys } {
     let mid = a.screen.x + a.screen.w / 2.0
     let top = a.screen.y + a.screen.h
     x >= mid - a.size.w / 2.0 && x <= mid + a.size.w / 2.0 && y >= top - a.size.h
+}
+
+/// Whether a shorter page has just left the pointer outside the open shape, on the window that has yet to shrink.
+fn beside_shape(a: App) -> bool needs { notch.MacSys } {
+    a.ui.expanded && !a.hover && a.size.h > expanded_size(a.ui).h + 1.0 && pointer_inside(a)
 }
 
 /// Takes in what the earbuds did. A connection opens the notch, unless `quiet`.
@@ -192,33 +203,43 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                 .Snap(s) => a.ui.snap = move s
                 .Tick => {
                     look_at_mac(mut a)
-                    if a.ui.expanded && a.hover && !pointer_inside(a) {
+                    // In case a leave event never came.
+                    if a.hover && !pointer_inside(a) {
                         a.hover = false
+                        a.dismissed = false
                         a.hover_ns = .None
                         expand(mut a, false, now)
                     }
                 }
-                .Hover(on) => if on != a.hover {
-                    a.hover = on
-                    if on {
-                        a.hold = notch.BudsHold {}
-                        a.ui.buds_brief = false
+                .Hover(on) => {
+                    if on != a.hover {
+                        a.hover = on
+                        a.hover_ns = .None
+                        if on {
+                            a.hold = notch.BudsHold {}
+                            a.ui.buds_brief = false
+                        } else {
+                            a.dismissed = false
+                            if a.ui.expanded { a.hover_ns = .Some(now + CLOSE_AFTER) }
+                        }
                     }
-                    a.hover_ns = if on == a.ui.expanded { .None } else {
-                        .Some(now + if on { OPEN_AFTER } else { CLOSE_AFTER })
-                    }
+                    // On every move, not only on entering, so that a missed event cannot keep the notch shut.
+                    if on && !a.ui.expanded && !a.dismissed && a.hover_ns.is_none() { a.hover_ns = .Some(now + OPEN_AFTER) }
                 }
                 .HoverDue => {
                     a.hover_ns = .None
-                    expand(mut a, a.hover, now)
+                    // A shorter page leaves the pointer beside the shape but over the window: keep it open there.
+                    if beside_shape(a) { a.hover_ns = .Some(now + CLOSE_AFTER) }
+                    else { expand(mut a, a.hover, now) }
                 }
-                .Settle => {
+                .Settle => if beside_shape(a) { a.settle_ns = .Some(now + SETTLE_AFTER) } else {
                     a.settle_ns = .None
                     a.size = ui.Size { w: 0.0, h: 0.0 }
                 }
                 .Expand => expand(mut a, true, now)
                 .Collapse => expand(mut a, false, now)
                 .Open(_, _, pid) => {
+                    a.dismissed = true
                     expand(mut a, false, now)
                     jump_to(pid, list_procs())
                 }
