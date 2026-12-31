@@ -1,22 +1,35 @@
 /// Round buttons, tiles and the highlight they share, as in Control Center.
 namespace notch
 
-/// How far the highlight of the control `key` has faded in: `1` under the pointer.
-priv fn view_lit(mut v: ui.View<notch.Msg>, key: str) -> f32 {
-    let id = v.scope_id().child(key)
-    let over = v.hover_within(id)
-    ui.clamp01(v.spring("${key}/hover", if over { 1.0 } else { 0.0 }, VIEW_HOVER))
+/// A clickable box. Its highlight under the pointer is Core Animation's: see `highlight_at`.
+priv fn view_hover(mut v: ui.View<notch.Msg>, radius: f32) -> ui.StyleId {
+    let none = ui.Color.clear()
+    v.style(ui.Style { radius, squircle: true, bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(view_veil(0.14)) })
 }
 
-/// A clickable box whose highlight fades in under the pointer and out behind it.
-priv fn view_hover(mut v: ui.View<notch.Msg>, key: str, radius: f32) -> ui.StyleId {
-    let bg = view_veil(0.08).scale_alpha(view_lit(mut v, key))
-    v.style(ui.Style { radius, squircle: true, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(view_veil(0.14)) })
+/// The highlight for the control under the pointer.
+@derive(Copy, Eq)
+pub struct Highlight {
+    pub rect: ui.Rect
+    pub radius: f32
+    pub level: f32
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.5 }
+
+/// `box` is the control's place in the window, and `plate` that of its round plate, if it has one. Small parts of
+/// other controls, such as the bass bars, get none.
+pub fn highlight_at(box: ui.Rect, plate: Option<ui.Rect>) -> Option<notch.Highlight> {
+    if plate is .Some(p) { return .Some(Highlight { rect: p, radius: p.h * 0.5, level: 0.06 }) }
+    if near(box.h, VIEW_ROW) { return .Some(Highlight { rect: box, radius: 18.0, level: 0.08 }) }
+    if near(box.h, VIEW_TILE) { return .Some(Highlight { rect: box, radius: 20.0, level: 0.06 }) }
+    if near(box.h, 30.0) && box.w > 29.5 { return .Some(Highlight { rect: box, radius: 15.0, level: 0.06 }) }
+    .None
 }
 
 /// The surface of a control: a veil of white with a light upper edge, or solid white while `on`.
-priv fn view_plate(lit: f32, on: f32, corners: ui.CornerShape) -> ui.Style {
-    let bg = view_veil(view_lerp(view_lerp(0.1, 0.15, lit), 1.0, on))
+priv fn view_plate(on: f32, corners: ui.CornerShape) -> ui.Style {
+    let bg = view_veil(view_lerp(0.1, 1.0, on))
     ui.Style {
         corners, radius: 20.0, inherit_hover: true
         bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(view_veil(view_lerp(0.22, 0.86, on)))
@@ -35,7 +48,7 @@ priv fn view_icon(mut v: ui.View<notch.Msg>, symbol: str, box: f32, size: f32, w
 
 /// A small round button in a bar.
 priv fn view_icon_button(mut v: ui.View<notch.Msg>, key: str, symbol: str, label: str, move msg: notch.Msg) {
-    let st = v.style(view_plate(view_lit(mut v, key), 0.0, .Circle))
+    let st = v.style(view_plate(0.0, .Circle))
     v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label(label)
@@ -65,13 +78,12 @@ priv fn view_orb_name(mut v: ui.View<notch.Msg>, name: str, on: bool, look: notc
 
 /// A round button for an icon with its name below: white while chosen.
 priv fn view_orb(mut v: ui.View<notch.Msg>, name: str, symbol: str, on: bool, look: notch.Look, move msg: notch.Msg) {
-    let lit = view_lit(mut v, name)
     v.col(name, ui.Box { h: .Fixed(VIEW_ORB), align: .Center, gap: 6.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
         v.on_click(move msg)
         v.describe_label(name)
         v.describe_radio(on)
         let full = ui.clamp01(v.spring("on", if on { 1.0 } else { 0.0 }, motion.SETTLE))
-        let st = v.style(view_plate(lit, full, .Circle))
+        let st = v.style(view_plate(full, .Circle))
         v.row("plate", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style: st }) { mut v =>
             view_icon(mut v, symbol, 34.0, 18.0, 1u8, view_ink_on(full))
         }
@@ -84,7 +96,7 @@ priv fn view_tile(
     mut v: ui.View<notch.Msg>, name: str, symbol: str, value: str, on: bool, look: notch.Look, move msg: notch.Msg,
     extra: |mut ui.View<notch.Msg>| -> (),
 ) {
-    let st = v.style(view_plate(view_lit(mut v, name), 0.0, .Squircle))
+    let st = v.style(view_plate(0.0, .Squircle))
     v.row(name, ui.Box { h: .Fixed(VIEW_TILE), align: .Center, gap: 9.0, pad: ui.Insets { left: 9.0, right: 12.0 }, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_label("${name}, ${value}")

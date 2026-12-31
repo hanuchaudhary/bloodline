@@ -21,6 +21,8 @@ pub extern service MacSys {
     fn place(mid: f32, top: f32) = "notch_mac_place"
     fn logo(ix: u32, px: u32, mut out: [u8]) -> bool = "notch_mac_logo"
     fn rings(at: [f32], still: bool, size: f32) = "notch_mac_rings"
+    fn glass(on: bool, mid: f32, top: f32, w: f32, h: f32, radius: f32) = "notch_mac_glass"
+    fn highlight(at: [f32], radius: f32, level: f32, moved: bool) = "notch_mac_highlight"
 }
 
 /// Pointer position in global bottom-left points.
@@ -56,4 +58,18 @@ pub fn load_logos(mut w: ui.Window, mut ids: [ui.ImageId; 5]) needs { notch.MacS
     for i in 0..5u64 {
         if MacSys.logo(i.to_u32(), px, mut rgba) { ids[i] = w.upload_image(rgba, px.to_u64(), px.to_u64()) }
     }
+}
+
+/// Fades a light in over `h`, or the last one out. `moved` says it is on another control than before.
+pub fn show_highlight(h: Option<notch.Highlight>, moved: bool) needs { notch.MacSys } {
+    let .Some(x) = h else {
+        MacSys.highlight([0.0, 0.0, 0.0, 0.0], 0.0, 0.0, false)
+        return
+    }
+    MacSys.highlight([x.rect.x, x.rect.y, x.rect.w, x.rect.h], x.radius, x.level, moved)
+}
+
+/// Fades native glass in behind the open panel, from `top` down, or takes it away.
+pub fn show_glass(on: bool, d: notch.Display, top: f32, size: ui.Size, radius: f32) needs { notch.MacSys } {
+    MacSys.glass(on, d.x + d.w / 2.0, top, size.w, size.h, radius)
 }

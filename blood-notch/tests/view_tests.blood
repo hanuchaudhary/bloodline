@@ -181,20 +181,28 @@ test "elapsed time stays short" {
     assert elapsed_text(9, 1, false) == "0s"
 }
 
-test "a row's highlight fades in and out instead of jumping" {
+test "hovering finds the highlight and leaves the fade to Core Animation" {
     let a = vt_app([vt_session("one", .Idle, 5000)], true)
     let w = vt_scene(a)
     let sh = ui.FakeShell {}
     vt_run(mut w, mut a, mut sh, 1000, 1000)
-    let .Some(r) = w.rect_of(vt_panel().child("agents").child("rows").child("Codex:one")) else { assert false; return }
+    let row = vt_panel().child("agents").child("rows").child("Codex:one")
+    let .Some(r) = w.rect_of(row) else { assert false; return }
     w.input_with(mut a, .Move { x: r.x + 40.0, y: r.y + 10.0 }, vt_draw, vt_on)
-    vt_run(mut w, mut a, mut sh, 2010, 40)
-    assert w.wants_frame()
-    vt_run(mut w, mut a, mut sh, 2060, 1500)
+    assert w.hovered() == row
+    // One frame at most, not a fade's worth.
+    vt_run(mut w, mut a, mut sh, 2010, 20)
     assert !w.wants_frame()
-    w.input_with(mut a, .Move { x: 2.0, y: 200.0 }, vt_draw, vt_on)
-    vt_run(mut w, mut a, mut sh, 3570, 40)
-    assert w.wants_frame()
+    assert highlight_at(r, .None) == .Some(notch.Highlight { rect: r, radius: 18.0, level: 0.08 })
+}
+
+test "highlights follow the shape of each control, and small parts have none" {
+    let gear = ui.Rect.new(0.0, 0.0, 30.0, 30.0)
+    let orb = ui.Rect.new(0.0, 0.0, 90.0, 72.0)
+    let plate = ui.Rect.new(21.0, 2.0, 48.0, 48.0)
+    assert highlight_at(gear, .None) == .Some(notch.Highlight { rect: gear, radius: 15.0, level: 0.06 })
+    assert highlight_at(orb, .Some(plate)) == .Some(notch.Highlight { rect: plate, radius: 24.0, level: 0.06 })
+    assert highlight_at(ui.Rect.new(0.0, 0.0, 9.0, 30.0), .None).is_none()
 }
 
 test "the closed notch wakes only when its text or ears change" {

@@ -2,7 +2,7 @@
 
 Shows what your coding agents (Claude Code, Codex, OpenCode, Copilot CLI, Gemini CLI) are doing, in the MacBook notch.
 It only reads the agents' own files. It also shows and controls Nothing and CMF earbuds, tested with CMF Buds 2.
-Two versions of the same app:
+Two versions of the same app; `blood-notch` is the main one:
 
 | Folder | Built with | Needs | Build and test |
 |---|---|---|---|

@@ -35,11 +35,6 @@ priv const VIEW_MORPH: motion.Token = motion.Token {
     enter: motion.Spring { duration: 0.42, bounce: 0.2 }
     exit: motion.Spring { duration: 0.34, bounce: 0.0 }
 }
-/// A row's highlight under the pointer.
-priv const VIEW_HOVER: motion.Token = motion.Token {
-    enter: motion.Spring { duration: 0.22, bounce: 0.0 }
-    exit: motion.Spring { duration: 0.38, bounce: 0.0 }
-}
 /// Paces the two pulses of a session that needs the user.
 priv const VIEW_PULSE: motion.Token = motion.Token {
     enter: motion.Spring { duration: 1.6, bounce: 0.0 }

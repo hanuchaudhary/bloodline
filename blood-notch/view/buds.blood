@@ -50,7 +50,7 @@ priv fn buds_emptier(b: notch.Buds) -> Option<notch.BudsCharge> {
 /// The earbuds in the list's bottom bar. It opens their page, or connects them.
 priv fn buds_chip(b: notch.Buds, mut v: ui.View<notch.Msg>) {
     let here = b.link is .Connected
-    let st = v.style(ui.Style { pad: ui.Insets { left: 5.0, right: 12.0 }, ..view_plate(view_lit(mut v, "earbuds"), 0.0, .Capsule) })
+    let st = v.style(ui.Style { pad: ui.Insets { left: 5.0, right: 12.0 }, ..view_plate(0.0, .Capsule) })
     v.row("earbuds", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, gap: 4.0, style: st }) { mut v =>
         if here { v.on_click(.ShowBuds(true)) } else if !(b.link is .Connecting) { v.on_click(.BudsDo(.Connect)) }
         let low: Option<notch.BudsCharge> = if here { buds_emptier(b) } else { .None }
@@ -123,7 +123,7 @@ priv fn buds_charge(mut v: ui.View<notch.Msg>, name: str, symbol: str, size: f32
 priv fn buds_strength(mut v: ui.View<notch.Msg>, now: notch.BudsNoise, look: notch.Look) {
     let at: u64 = match now { .Low => 0, .Mid => 1, _ => 2 }
     let each = (VIEW_W - 2.0 * VIEW_MARGIN) / 3.0
-    v.stack("strength", ui.Box { h: .Fixed(BUDS_STRENGTH), style: v.style(view_plate(0.0, 0.0, .Capsule)) }) { mut v =>
+    v.stack("strength", ui.Box { h: .Fixed(BUDS_STRENGTH), style: v.style(view_plate(0.0, .Capsule)) }) { mut v =>
         let side = v.spring("side", at.to_f32(), motion.SETTLE)
         v.row("thumb", ui.Box { h: .Fill, pad: ui.Insets { left: 2.5 + each * ui.nonneg_f32(side), top: 2.5, bottom: 2.5 } }) { mut v =>
             v.decorative()
@@ -154,7 +154,7 @@ priv fn buds_bars(mut v: ui.View<notch.Msg>, level: u8) {
                 v.on_click(.BudsDo(.Bass(notch.BudsBass { on: true, level: step })))
                 v.describe_label("Bass level ${name}")
                 let st = v.style(ui.Style { corners: .Capsule, bg: .Some(view_veil(if step <= level { 1.0 } else { 0.25 })) })
-                v.rect("bar", ui.Box { w: .Fixed(4.0), h: .Fixed(6.0 + 3.0 * step.to_f32()), style: st })
+                v.rect("bar", ui.Box { w: .Fixed(4.0), h: .Fixed(16.0), style: st })
             }
         }
     }

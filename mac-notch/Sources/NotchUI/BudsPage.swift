@@ -170,7 +170,7 @@ private struct LevelBars: View {
             ForEach(1...5, id: \.self) { step in
                 Capsule()
                     .fill(.white.opacity(step <= level ? 1 : 0.25))
-                    .frame(width: 4, height: 6 + CGFloat(step) * 3)
+                    .frame(width: 4, height: 16)
                     .frame(width: 9, height: 30, alignment: .center)
                     .contentShape(.rect)
                     .onTapGesture { choose(step) }

@@ -1,13 +1,6 @@
 /// Wires the scanner, the notch window and the Mac together.
 namespace notch
 
-@derive(Copy, Eq, Show)
-enum Win {
-    /// The notch shape and everything in it.
-    Shape
-    /// Native glass behind the open panel. Blood fills a whole window with glass, so it gets its own.
-    Glass
-}
 
 struct App {
     ui: notch.UiState
@@ -25,10 +18,9 @@ struct App {
     hover_ns: Option<u64> = .None
     /// The panel closed under the pointer, and stays closed until the pointer has left.
     dismissed: bool = false
-    /// When the glass started to fade in.
-    glass_ns: u64 = 0
-    /// The glass opacity last given to its window.
-    glass_now: f32 = 0.0
+    /// The control under the pointer, and its highlight.
+    over: ui.Id = ui.Id.none()
+    lit: Option<notch.Highlight> = .None
     /// When `ui.now_ms` was last read.
     drawn_ns: u64 = 0
 }
@@ -40,16 +32,6 @@ const OVERHANG: f32 = 2.0
 const OPEN_AFTER: u64 = 120 * MS
 const CLOSE_AFTER: u64 = 300 * MS
 const SETTLE_AFTER: u64 = 650 * MS
-const GLASS_WAIT: u64 = 160 * MS
-const GLASS_FADE: u64 = 180 * MS
-
-fn glass_shown(a: App) -> bool { a.ui.expanded && a.ui.settings.look is .Glass }
-
-/// Glass opacity at `now`, `0` until the shape has mostly opened.
-fn glass_alpha(a: App, now: u64) -> f32 {
-    if !glass_shown(a) || now < a.glass_ns + GLASS_WAIT { return 0.0 }
-    ui.clamp01((now - a.glass_ns - GLASS_WAIT).to_f32() / GLASS_FADE.to_f32())
-}
 
 /// Fits the window to the content.
 fn fit(mut a: App, now: u64) {
@@ -68,7 +50,7 @@ fn expand(mut a: App, on: bool, now: u64) {
     if a.ui.expanded == on { return }
     a.ui.expanded = on
     a.settle_ns = .None
-    if on { a.glass_ns = now } else {
+    if !on {
         a.ui.settings_open = false
         a.ui.buds_open = false
         a.ui.buds_brief = false
@@ -124,27 +106,14 @@ fn follow_buds(mut a: App, quiet: bool, now: u64) needs { notch.BudsSys, notch.M
     }
 }
 
-fn shell(a: App, mut sh: ui.app.Shell<Win, notch.Msg>) {
+fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, notch.Msg>) {
     let mid = a.screen.x + a.screen.w / 2.0
     let top = a.screen.y + a.screen.h
     let motion: ui.MotionPref = if a.calm { .Reduced } else { .Full }
-    sh.window_with(.Shape, "Notch", ui.app.WindowSpec {
+    sh.window_with(ui.app.MAIN, "Notch", ui.app.WindowSpec {
         kind: .OverlayHud { size: a.size, origin: .Some(ui.app.Point.new(mid - a.size.w / 2.0, top - a.size.h)), level: .PopUp }
         motion
     })
-    if glass_shown(a) {
-        let p = panel_size(a.ui)
-        sh.window_with(.Glass, "Notch glass", ui.app.WindowSpec {
-            kind: .OverlayHud {
-                size: p
-                origin: .Some(ui.app.Point.new(mid - p.w / 2.0, top - p.h - if a.ui.has_notch { 0.0 } else { VIEW_PILL_TOP }))
-                ignores_mouse: true
-                // Below the shape, above the menu bar.
-                level: .Status
-            }
-            motion
-        })
-    }
     sh.fd(a.feed, .Fed)
     if a.buds_fd >= 0 { sh.fd(a.buds_fd, .BudsFed) }
     if a.buds.wake_ns() is .Some(at) { sh.at("buds", at, .BudsDue) }
@@ -170,7 +139,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
         }
         let feed = notch.Feed.start(home)?
         defer feed.close()
-        let r = ui.app.Runner.open<Win, notch.Msg>()
+        let r = ui.app.Runner.open<ui.app.Main, notch.Msg>()
         defer r.close()
         r.set_quit_policy(.Explicit)
         let a = App {
@@ -183,12 +152,12 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
         a.buds_fd = watch_buds()
         follow_buds(mut a, true, ui.WindowHost.now_ns())
         fit(mut a, ui.WindowHost.now_ns())
-        while r.next(mut a, shell, { id, a, mut v => if id is .Shape {
+        while r.next(mut a, shell, { _id, a, mut v =>
             // Between the resize and the present, so no frame shows the window off centre.
             place_window(a.screen)
             show_rings(ring_spots(a.ui), a.calm)
             draw_notch(a.ui, mut v)
-        } }, { mut a, move m, mut c =>
+        }, { mut a, move m, mut c =>
             let now = ui.WindowHost.now_ns()
             a.drawn_ns = now
             let was_open = a.ui.expanded
@@ -240,7 +209,6 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                 }
                 .ShowSettings(on) => a.ui.settings_open = on
                 .SetLook(l) => {
-                    if a.ui.settings.look != l { a.glass_ns = now }
                     a.ui.settings.look = l
                     keep(home, a.ui.settings)
                 }
@@ -282,26 +250,37 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
             look_at_mac(mut a)
             if a.screen != was {
                 fit(mut a, ui.WindowHost.now_ns())
-                r.invalidate(.Shape)
+                r.invalidate(ui.app.MAIN)
                 r.wake_now()
             }
             place_window(a.screen)
             show_rings(ring_spots(a.ui), a.calm)
+            let over = ui.Id.none()
+            let lit: Option<notch.Highlight> = .None
+            if a.ui.expanded && r.find_slot(ui.app.MAIN) is .Some(slot) {
+                let leased = r.take_slot(slot)
+                if move leased is .Some(lw) {
+                    over = lw.session.scene.hovered()
+                    if !over.is_none() && lw.session.scene.rect_of(over) is .Some(box) {
+                        let plate = lw.session.scene.rect_of(over.child("plate"))
+                        lit = highlight_at(box, if plate.is_some() { plate } else { lw.session.scene.rect_of(over.child("orb").child("plate")) })
+                    }
+                    r.restore_slot(slot, move lw)
+                }
+            }
+            if lit != a.lit {
+                show_highlight(lit, over != a.over)
+                a.lit = lit
+                a.over = over
+            }
             if a.ui.logos.is_none() {
                 let ids: [ui.ImageId; 5] = [ui.ImageId.none(); 5]
-                let _ = r.with_window(.Shape) { mut w => load_logos(mut w, mut ids) }
+                let _ = r.with_window(ui.app.MAIN) { mut w => load_logos(mut w, mut ids) }
                 a.ui.logos = .Some(ids)
-                r.invalidate(.Shape)
+                r.invalidate(ui.app.MAIN)
             }
-            if glass_shown(a) {
-                let alpha = glass_alpha(a, ui.WindowHost.now_ns())
-                if alpha != a.glass_now && (r.with_window(.Glass) { mut w =>
-                    let k = ui.GlassKnobs.glass(.Regular, VIEW_RADIUS)
-                    k.glass_opacity = alpha
-                    let _ = w.set_glass(k)
-                }) { a.glass_now = alpha }
-                if alpha < 1.0 { r.wake_now() }
-            } else { a.glass_now = 0.0 }
+            let drop = if a.ui.has_notch { 0.0 } else { VIEW_PILL_TOP }
+            show_glass(a.ui.expanded && a.ui.settings.look is .Glass, a.screen, a.screen.y + a.screen.h - drop, panel_size(a.ui), VIEW_RADIUS)
         }
     }
     0

@@ -197,3 +197,106 @@ void notch_mac_rings(const float *at, size_t len, bool still, float size) {
         [CATransaction commit];
     }
 }
+
+// Lights the box at `at` (x, y from the top, w, h) in the notch window, or nothing for a `level` of 0. `moved` says the
+// box is another one than before, so the old light fades out where it was while the new one fades in.
+void notch_mac_highlight(const float *at, size_t len, float radius, float level, bool moved) {
+    static CALayer *lights[2];
+    static int now;
+    static float was;
+    if (len < 4 || (level == 0 && was == 0)) return;
+    @autoreleasepool {
+        NSView *root = nil;
+        for (NSWindow *w in NSApp.windows) {
+            if ([w.title isEqualToString:@"Notch"]) { root = w.contentView; break; }
+        }
+        if (!root.layer) return;
+        if (moved && level > 0 && was > 0) {
+            [CATransaction begin];
+            [CATransaction setAnimationDuration:0.32];
+            lights[now].opacity = 0;
+            [CATransaction commit];
+            now = !now;
+        }
+        if (!lights[now]) {
+            lights[now] = [CALayer layer];
+            lights[now].backgroundColor = CGColorGetConstantColor(kCGColorWhite);
+            lights[now].cornerCurve = kCACornerCurveContinuous;
+            lights[now].zPosition = 999;
+            lights[now].opacity = 0;
+        }
+        CALayer *light = lights[now];
+        if (level > 0) {
+            CGFloat y = root.isFlipped || root.layer.geometryFlipped ? at[1] : root.bounds.size.height - at[1] - at[3];
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            if (light.superlayer != root.layer) [root.layer addSublayer:light];
+            light.frame = CGRectMake(at[0], y, at[2], at[3]);
+            light.cornerRadius = radius;
+            [CATransaction commit];
+        }
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:level > 0 ? 0.16 : 0.32];
+        light.opacity = level;
+        [CATransaction commit];
+        was = level;
+    }
+}
+
+// Native glass behind the open panel, `h` high from `top` and centred on `mid`. It has a window of its own, outside
+// Blood's loop: a second Blood window would make that loop poll 60 times a second.
+void notch_mac_glass(bool on, float mid, float top, float w, float h, float radius) {
+    static NSPanel *panel;
+    static bool shown;
+    if (!on && !shown) return;
+    @autoreleasepool {
+        if (!panel) {
+            panel = [[NSPanel alloc] initWithContentRect:NSZeroRect
+                                               styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                 backing:NSBackingStoreBuffered defer:NO];
+            panel.level = NSStatusWindowLevel;  // Below the shape, above the menu bar
+            panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
+                                       | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+            panel.opaque = NO;
+            panel.backgroundColor = NSColor.clearColor;
+            panel.hasShadow = NO;
+            panel.hidesOnDeactivate = NO;
+            panel.ignoresMouseEvents = YES;
+            panel.animationBehavior = NSWindowAnimationBehaviorNone;
+            panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            if (@available(macOS 26.0, *)) {
+                NSGlassEffectView *glass = [NSGlassEffectView new];
+                glass.cornerRadius = radius;
+                panel.contentView = glass;
+            } else {
+                NSVisualEffectView *blur = [NSVisualEffectView new];
+                blur.material = NSVisualEffectMaterialHUDWindow;
+                blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+                blur.state = NSVisualEffectStateActive;
+                blur.wantsLayer = YES;
+                blur.layer.cornerRadius = radius;
+                blur.layer.masksToBounds = YES;
+                panel.contentView = blur;
+            }
+        }
+        if (on) {
+            NSRect want = NSMakeRect(round(mid - w / 2), top - h, w, h);
+            if (!NSEqualRects(panel.frame, want)) [panel setFrame:want display:YES];
+        }
+        if (on == shown) return;
+        shown = on;
+        static int turn;
+        int mine = ++turn;
+        panel.alphaValue = 0;
+        if (!on) { [panel orderOut:nil]; return; }
+        [panel orderFrontRegardless];
+        // Once the shape has mostly opened over it
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (mine != turn) return;
+            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
+                c.duration = 0.18;
+                panel.animator.alphaValue = 1;
+            }];
+        });
+    }
+}

@@ -9,7 +9,7 @@ priv fn view_row(s: notch.UiState, x: notch.Session, mut v: ui.View<notch.Msg>, 
     // Digits all have one width, so the time's room follows from its length.
     let time_w = 8.0 * since.len().to_f32() + 3.0
     let text_w = VIEW_W - 2.0 * VIEW_MARGIN - 40.0 - VIEW_GLYPH - time_w
-    let st = view_hover(mut v, key, 18.0)
+    let st = view_hover(mut v, 18.0)
     v.row(key, ui.Box { h: .Fixed(VIEW_ROW), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
         v.on_click(.Open(x.provider, x.id.clone(), x.pid))
         let detail = if x.activity.is_empty() { status_name(x.status) } else { x.activity.clone() }
