@@ -28,10 +28,12 @@ pub fn highlight_at(box: ui.Rect, plate: Option<ui.Rect>) -> Option<notch.Highli
 }
 
 /// The surface of a control: a veil of white with a light upper edge, or solid white while `on`.
-priv fn view_plate(on: f32, corners: ui.CornerShape) -> ui.Style {
+///
+/// `nested` plates are part of a larger control and light up when any of it is pressed.
+priv fn view_plate(on: f32, corners: ui.CornerShape, nested: bool = false) -> ui.Style {
     let bg = view_veil(view_lerp(0.1, 1.0, on))
     ui.Style {
-        corners, radius: 20.0, inherit_hover: true
+        corners, radius: 20.0, inherit_hover: nested
         bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(view_veil(view_lerp(0.22, 0.86, on)))
         // The pill's rim is lit from above.
         glass: .Pill, glass_rim: .Some(ui.GlassRim { width: 0.75, sheen: 0.0, corner: 0.0 })
@@ -83,7 +85,7 @@ priv fn view_orb(mut v: ui.View<notch.Msg>, name: str, symbol: str, on: bool, lo
         v.describe_label(name)
         v.describe_radio(on)
         let full = ui.clamp01(v.spring("on", if on { 1.0 } else { 0.0 }, motion.SETTLE))
-        let st = v.style(view_plate(full, .Circle))
+        let st = v.style(view_plate(full, .Circle, true))
         v.row("plate", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style: st }) { mut v =>
             view_icon(mut v, symbol, 34.0, 18.0, 1u8, view_ink_on(full))
         }
@@ -114,4 +116,3 @@ priv fn view_tile(
         }
         extra(mut v)
     }
-}

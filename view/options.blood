@@ -11,7 +11,7 @@ priv fn opt_agent(s: notch.UiState, p: notch.Provider, mut v: ui.View<notch.Msg>
         let full = ui.clamp01(v.spring("on", if on { 1.0 } else { 0.0 }, motion.SETTLE))
         v.stack("orb", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
             v.decorative()
-            let plate = view_plate(0.055 * full, .Circle)
+            let plate = view_plate(0.055 * full, .Circle, true)
             v.rect("plate", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: view_lerp(0.5, 1.0, full), ..plate }) })
             let dim = v.style(ui.Style { opacity: view_lerp(0.35, 1.0, full) })
             v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v => view_logo(s, p, mut v, 23.0) }

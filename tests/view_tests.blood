@@ -261,3 +261,8 @@ test "a ring turns beside each working session, and none on a list that scrolls"
     a.ui.snap.sessions = [vt_session("b", .Working, 0)]
     assert ring_spots(a.ui).len() == 2
 }
+
+test "pressing one control does not light its neighbours" {
+    assert !view_plate(0.0, .Circle).inherit_hover
+    assert view_plate(0.0, .Circle, true).inherit_hover
+}
