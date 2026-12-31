@@ -1,9 +1,0 @@
-/// `blood run notch.shots.main -- DIR` writes review images of every state into DIR.
-namespace notch.shots
-
-pub fn main() -> u8 {
-    provide { ui.WindowHost, notch.MacSys, std.sys.Host } {
-        let args = std.os.args()
-        if args.len() == 1 && notch.render_all(args[0]) { 0 } else { 1 }
-    }
-}
