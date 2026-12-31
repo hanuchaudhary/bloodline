@@ -1,0 +1,12 @@
+namespace notch
+
+pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
+    provide { std.sys.Host, std.os.Libc, std.sys.Threads.Live } {
+        let f = notch.Feed.start("/tmp")?
+        std.sys.Clock.sleep(std.time.millis(600))
+        let got = f.take()
+        std.sys.Stdio.eprintln("got ${got.is_some()}")
+        f.close()
+    }
+    0u8
+}

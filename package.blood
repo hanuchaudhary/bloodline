@@ -1,0 +1,10 @@
+Package {
+    name: "notch"
+    version: "0.1.0"
+    entry: "notch.main"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "motion", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["notch_mac_*"]
+        macos: Link { c_sources: ["notch_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+    }
+}
