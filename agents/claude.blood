@@ -49,6 +49,10 @@ struct ClaudeEntry {
     started: u64 = 0
     updated: u64 = 0
     stamp: u64 = 0
+    /// Of a background session.
+    job: str = ""
+    /// The background job that carries on this session, while its terminal only shows it.
+    parked: str = ""
 }
 
 /// Appends every live Claude Code session to `out`. Unreadable files are skipped.
@@ -56,19 +60,37 @@ pub fn claude_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch
     for t in mut cache.tracks { t.seen = false }
     let dir = std.path.join(home, ".claude/sessions")
     let files = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }
+    let live: Vec<notch.ClaudeEntry> = []
     for f in files {
         if !f.name.ends_with(".json") { continue }
         let bytes = std.sys.Fs.read(std.path.join(dir, f.name)) catch { std.sys.IoError { .. } => continue }
         let e = claude_entry(bytes) catch { std.json.Bad { .. } => continue }
         if e.id.is_empty() || e.spare || e.kind.starts_with("daemon") { continue }
-        let pid = claude_pid(e.pid, procs)
-        if pid == 0 { continue }
+        if claude_pid(e.pid, procs) != 0 { live.push(e.clone()) }
+    }
+    for e in live {
+        // A parked session is the same conversation as its job, so only the job shows, in the parked one's terminal.
+        if claude_job(live, e.parked) { continue }
         let at = claude_track(mut cache, e.id)
         cache.tracks[at].seen = true
         claude_follow(home, now_ms, e, mut cache.tracks[at])
-        out.push(claude_session(now_ms, pid, e, mut cache.tracks[at]))
+        let host = claude_host(live, e.job) ?? e.pid
+        out.push(claude_session(now_ms, host.to_u32(), e, mut cache.tracks[at]))
     }
     cache.tracks.retain { t => t.seen }
+}
+
+priv fn claude_job(live: [notch.ClaudeEntry], job: str) -> bool {
+    if job.is_empty() { return false }
+    for e in live { if e.job == job { return true } }
+    false
+}
+
+/// The process whose terminal shows background job `job`.
+priv fn claude_host(live: [notch.ClaudeEntry], job: str) -> Option<u64> {
+    if job.is_empty() { return .None }
+    for e in live { if e.parked == job { return .Some(e.pid) } }
+    .None
 }
 
 /// The live process of a session, or `0`.
@@ -108,6 +130,8 @@ priv fn claude_entry(bytes: [u8]) -> notch.ClaudeEntry fails { std.json.Bad } {
             "startedAt" => { e.started = f.value.as_u64()? }
             "updatedAt" => { e.updated = f.value.as_u64()? }
             "statusUpdatedAt" => { e.stamp = f.value.as_u64()? }
+            "jobId" => { e.job = f.value.as_str()? }
+            "parkedJobId" => { e.parked = f.value.as_str()? }
             _ => {}
         }
     }

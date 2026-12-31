@@ -106,3 +106,23 @@ test "a transcript in another folder is found by session id" {
         assert claude_t_one(",\"status\":\"idle\"", "")?.status == .Done
     }
 }
+
+test "a parked session gives way to its background job, and lends it its terminal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/.claude/sessions")?
+        std.sys.write_text("/h/.claude/sessions/7.json", "{\"pid\":7,\"sessionId\":\"old\",\"cwd\":\"/w/a\",\"kind\":\"interactive\",\"status\":\"idle\",\"parkedJobId\":\"j1\"}")?
+        std.sys.write_text("/h/.claude/sessions/8.json", "{\"pid\":8,\"sessionId\":\"j1-x\",\"cwd\":\"/w/a\",\"kind\":\"bg\",\"status\":\"busy\",\"jobId\":\"j1\"}")?
+        std.sys.write_text("/h/.claude/sessions/9.json", "{\"pid\":9,\"sessionId\":\"j2-x\",\"cwd\":\"/w/a\",\"kind\":\"bg\",\"status\":\"idle\",\"jobId\":\"j2\"}")?
+        let procs: Vec<notch.Proc> = []
+        for pid in [7u32, 8u32, 9u32] { procs.push(notch.Proc { pid, ppid: 1, tty: "", command: "/bin/claude" }) }
+        let cache = notch.ClaudeCache.new()
+        let out: Vec<notch.Session> = []
+        notch.claude_scan("/h", 1000, procs.view_of(), mut cache, mut out)
+        assert out.len() == 2
+        for s in out { assert if s.id == "j1-x" { s.pid == 7 && s.status == .Working } else { s.id == "j2-x" && s.pid == 9 } }
+        // Without its job, the terminal's own session shows again.
+        out.clear()
+        notch.claude_scan("/h", 1000, procs.view_of()[0..1], mut cache, mut out)
+        assert out.len() == 1 && out[0].id == "old" && out[0].pid == 7
+    }
+}

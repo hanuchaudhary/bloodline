@@ -122,3 +122,14 @@ test "jump script for Terminal compiles" {
         assert std.sys.Process.run_status(cmd)?.status is .Code(0)
     }
 }
+
+test "an agent in a hidden terminal leads to the one its app shows" {
+    let procs = [
+        row(10, 1, "", "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+        row(12, 10, "ttys003", "-zsh")
+        row(13, 12, "ttys003", "claude")
+        row(14, 13, "", "claude")
+        row(15, 14, "ttys000", "claude")
+    ]
+    assert jump_plan(15, procs).targets == [JumpTarget { kind: .ITerm, app: "/Applications/iTerm.app", tty: "ttys003" }]
+}

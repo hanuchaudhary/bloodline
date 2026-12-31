@@ -135,7 +135,10 @@ priv fn jump_is_tmux(command: str) -> bool {
 /// Follows the parents of `pid`. Answers the owning app, if any, and whether the walk met tmux.
 priv fn jump_walk(pid: u32, procs: [notch.Proc]) -> (Option<notch.JumpTarget>, str, bool) {
     let app = ""
+    // The first terminal is the agent's own. The last is the one its app shows: a program between them, such as
+    // Claude's background host, may have made a terminal of its own.
     let tty = ""
+    let shown = ""
     let tmux = false
     let next = pid
     // The step limit ends a cycle made by pid reuse between two reads of the process table.
@@ -143,7 +146,9 @@ priv fn jump_walk(pid: u32, procs: [notch.Proc]) -> (Option<notch.JumpTarget>, s
         if next <= 1 { break }
         let .Some(i) = jump_find(next, procs) else { break }
         let p = procs[i]
-        if tty.is_empty() { tty = jump_tty(p.tty) }
+        let here = jump_tty(p.tty)
+        if tty.is_empty() { tty = here.clone() }
+        if !here.is_empty() { shown = here }
         let bundle = jump_bundle(p.command)
         // An agent binary can itself sit in a bundle outside /Applications that has no window.
         if !bundle.is_empty() && (step > 0 || bundle.contains("/Applications/")) { app = bundle.clone() }
@@ -151,7 +156,7 @@ priv fn jump_walk(pid: u32, procs: [notch.Proc]) -> (Option<notch.JumpTarget>, s
         next = p.ppid
     }
     if app.is_empty() { return (.None, tty, tmux) }
-    let kind: JumpKind = if tty.is_empty() {
+    let kind: JumpKind = if shown.is_empty() {
         .App
     } else if app.ends_with("/iTerm.app") || app.ends_with("/iTerm2.app") {
         .ITerm
@@ -160,7 +165,7 @@ priv fn jump_walk(pid: u32, procs: [notch.Proc]) -> (Option<notch.JumpTarget>, s
     } else {
         .App
     }
-    (.Some(JumpTarget { kind, app, tty: tty.clone() }), tty, tmux)
+    (.Some(JumpTarget { kind, app, tty: shown }), tty, tmux)
 }
 
 /// Works out where the agent `pid` lives, from the process table alone.
