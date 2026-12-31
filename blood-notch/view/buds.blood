@@ -1,224 +1,263 @@
-/// The earbuds: their row above the agents and their page of controls.
+/// The earbuds: their chip below the agents and their page of controls, as in Control Center.
 namespace notch
 
-priv const BUDS_HEAD: f32 = 36.0
 priv const BUDS_BATTERY: f32 = 48.0
-priv const BUDS_NOTE: f32 = 48.0
-priv const BUDS_SPACE: f32 = 10.0
-/// Full width of a segmented control inside a group.
-priv const BUDS_WIDE: f32 = 364.0
+priv const BUDS_STRENGTH: f32 = 32.0
 
-/// Height the row adds to the list.
-priv fn buds_row_h(s: notch.UiState) -> f32 { if s.buds is .Some(_) { VIEW_ROW + VIEW_GAP } else { 0.0 } }
+@derive(Copy, Eq, Show)
+priv enum BudsTile { Sound, Bass, LowLag, InEar }
 
-priv fn buds_state_text(b: notch.Buds) -> str {
-    match b.link {
+priv fn buds_link_text(l: notch.BudsLink) -> str {
+    match l {
         .Away => "Not connected"
         .Connecting => "Connecting…"
+        .Connected => "Connected"
         .Failed => "Could not connect"
-        .Connected => if b.lowest() is .Some(n) { "Connected, ${n}%" } else { "Connected" }
     }
 }
 
-priv fn buds_row(s: notch.UiState, b: notch.Buds, mut v: ui.View<notch.Msg>) {
-    let look = s.settings.look
+/// The earbuds' symbol; `turning` puts a ring around it while they connect.
+priv fn buds_glyph(link: notch.BudsLink, turning: bool, mut v: ui.View<notch.Msg>) {
+    let busy = link is .Connecting
+    v.stack("buds", ui.Box { w: .Fixed(VIEW_GLYPH), h: .Fixed(VIEW_GLYPH) }) { mut v =>
+        v.decorative()
+        v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let ink = if busy || link is .Connected { view_white(1.0) } else { view_veil(0.7) }
+            view_icon(mut v, "earbuds", VIEW_GLYPH, if busy { 9.8 } else { 14.0 }, 1u8, ink)
+        }
+        if busy && turning { view_ring(mut v, v.style(ui.Style { fade_enter: true, fade_exit: true })) }
+    }
+}
+
+/// A battery's number, with a bolt while it charges.
+priv fn buds_level(mut v: ui.View<notch.Msg>, c: notch.BudsCharge, size: f32) {
+    let ink = if c.level <= 20 { view_ink(.Failed) } else { view_white(1.0) }
+    let st = v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_MEDIUM), color: .Some(ink) })
+    v.text_box("level", "${c.level}%", .Hug, .Fixed(size + 4.0), st)
+    v.decorative()
+    if c.charging {
+        v.system_symbol("bolt", "bolt.fill", size, size - 1.0, 1u8, .Color { color: ink })
+        v.decorative()
+    }
+}
+
+/// The emptier bud, without the case.
+priv fn buds_emptier(b: notch.Buds) -> Option<notch.BudsCharge> {
+    let .Some(level) = b.lowest() else { return .None }
+    if b.right is .Some(r) && r.level == level { .Some(r) } else { b.left }
+}
+
+/// The earbuds in the list's bottom bar. It opens their page, or connects them.
+priv fn buds_chip(b: notch.Buds, mut v: ui.View<notch.Msg>) {
     let here = b.link is .Connected
-    let state = buds_state_text(b)
-    let st = if here { view_hover(mut v, "earbuds", 12.0) } else { v.style(ui.Style {}) }
-    v.row("earbuds", ui.Box { h: .Fixed(VIEW_ROW), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
-        if here {
-            v.on_click(.ShowBuds(true))
-            v.describe_label("${b.name}, ${state}")
-            v.describe_click_label("Show controls")
-        }
-        v.row("mark", ui.Box { w: .Fixed(VIEW_GLYPH), h: .Fixed(VIEW_GLYPH), align: .Center, justify: .Center }) { mut v =>
-            v.system_symbol("icon", "earbuds", VIEW_GLYPH, 17.0, 1u8, .Color { color: if here { view_white(1.0) } else { view_soft(look) } })
+    let st = v.style(ui.Style { pad: ui.Insets { left: 5.0, right: 12.0 }, ..view_plate(view_lit(mut v, "earbuds"), 0.0, .Capsule) })
+    v.row("earbuds", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, gap: 4.0, style: st }) { mut v =>
+        if here { v.on_click(.ShowBuds(true)) } else if !(b.link is .Connecting) { v.on_click(.BudsDo(.Connect)) }
+        let low: Option<notch.BudsCharge> = if here { buds_emptier(b) } else { .None }
+        v.describe_label("${b.name}, ${buds_link_text(b.link)}${if low is .Some(c) { ", battery ${c.level}%" } else { "" }}")
+        if here { v.describe_click_label("Show controls") }
+        buds_glyph(b.link, true, mut v)
+        if low is .Some(c) {
+            v.row("battery", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v => buds_level(mut v, c, 12.0) }
             v.decorative()
-        }
-        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
-            if here { v.decorative() }
-            let title = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-            let title_st = v.style(ui.Style { font: title, color: .Some(view_white(1.0)) })
-            let shown = view_fit(mut v, b.name, 230.0, title)
-            v.text_box("title", shown, .Fill, .Fixed(16.0), title_st)
-            let line = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(view_soft(look)), fade_enter: true, fade_exit: true })
-            v.stack("state", ui.Box { h: .Fixed(14.0) }) { mut v => v.text_box(state, state, .Fill, .Fixed(14.0), line) }
-        }
-        match b.link {
-            .Connected => {
-                v.system_symbol("more", "chevron.right", 16.0, 11.0, 2u8, .Color { color: view_soft(look) })
-                v.decorative()
-            }
-            .Connecting => {}
-            .Away | .Failed => {
-                let press = v.style(ui.Style {
-                    corners: .Capsule, pad: ui.Insets.zero(), text_trim: .Cap
-                    font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), color: .Some(view_white(1.0))
-                    bg: .Some(view_veil(0.2)), hover_bg: .Some(view_veil(0.28)), pressed_bg: .Some(view_veil(0.36))
-                })
-                v.button_box("connect", "Connect", .Fixed(76.0), .Fixed(28.0), press, .BudsDo(.Connect))
-            }
+        } else {
+            let word = match b.link { .Away => "Connect", .Connecting => "Connecting…", .Connected => "Connected", .Failed => "Try again" }
+            v.text_box("word", word, .Hug, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(view_white(1.0)) }))
+            v.decorative()
         }
     }
 }
 
 priv fn buds_has_battery(b: notch.Buds) -> bool { b.left.is_some() || b.right.is_some() || b.box.is_some() }
 
-priv fn buds_noise_rows(b: notch.Buds, brief: bool) -> u64 {
-    if b.noise is .Some(n) { if n.cancels() && !brief { 2 } else { 1 } } else { 0 }
-}
+/// Whether a line of text stands in for the batteries and controls.
+priv fn buds_has_note(b: notch.Buds) -> bool { !(b.link is .Connected) || !b.known() }
 
-priv fn buds_sound_rows(b: notch.Buds) -> u64 {
-    (if b.preset.is_some() { 1 } else { 0 }) + if b.bass is .Some(x) { if x.on { 2 } else { 1 } } else { 0 }
-}
+/// Adaptive is a choice of its own, so only fixed strengths count.
+priv fn buds_fixed_strength(b: notch.Buds) -> bool { if b.noise is .Some(n) { n.cancels() && !(n is .Adaptive) } else { false } }
 
-priv fn buds_more_rows(b: notch.Buds) -> u64 {
-    (if b.low_lag.is_some() { 1 } else { 0 }) + if b.in_ear.is_some() { 1 } else { 0 }
+/// The tiles whose value is known.
+priv fn buds_tiles(b: notch.Buds) -> Vec<BudsTile> {
+    let out: Vec<BudsTile> = []
+    if b.preset.is_some() { out.push(.Sound) }
+    if b.bass.is_some() { out.push(.Bass) }
+    if b.low_lag.is_some() { out.push(.LowLag) }
+    if b.in_ear.is_some() { out.push(.InEar) }
+    out
 }
 
 /// Height of the page, which must match what `buds_page` draws.
-priv fn buds_page_h(b: notch.Buds, brief: bool) -> f32 {
-    let h = BUDS_HEAD
-    if buds_has_battery(b) { h += BUDS_SPACE + BUDS_BATTERY }
-    if !b.known() { h += BUDS_NOTE }
-    let groups: [u64; 4] = [
-        buds_noise_rows(b, brief)
-        if brief { 0 } else { buds_sound_rows(b) }
-        if brief { 0 } else { buds_more_rows(b) }
-        if brief { 0 } else { 1 }
-    ]
-    for n in groups { if n > 0 { h += BUDS_SPACE + VIEW_SETTING * n.to_f32() } }
-    h
+priv fn buds_page_h(b: notch.Buds) -> f32 {
+    if buds_has_note(b) { return VIEW_BAR + BUDS_BATTERY }
+    let h = VIEW_BAR
+    if buds_has_battery(b) { h += BUDS_BATTERY }
+    if b.noise.is_some() { h += VIEW_SPACE + VIEW_ORB }
+    if buds_fixed_strength(b) { h += VIEW_SPACE + BUDS_STRENGTH }
+    h + ((buds_tiles(b).len() + 1) / 2).to_f32() * (VIEW_SPACE + VIEW_TILE)
 }
 
-priv fn buds_charge(s: notch.UiState, mut v: ui.View<notch.Msg>, name: str, symbol: str, c: Option<notch.BudsCharge>) {
+/// A battery as a ring around its symbol: red when low.
+priv fn buds_charge(mut v: ui.View<notch.Msg>, name: str, symbol: str, size: f32, c: Option<notch.BudsCharge>) {
     let .Some(x) = c else { return }
-    v.row(name, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+    v.row(name, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 9.0 }) { mut v =>
         v.describe_label("${name}, ${x.level}%${if x.charging { ", charging" } else { "" }}")
-        v.system_symbol("icon", symbol, 24.0, 18.0, 1u8, .Color { color: view_white(1.0) })
-        v.decorative()
-        v.col("text", ui.Box { w: .Fixed(54.0), gap: 1.0 }) { mut v =>
+        let full = v.spring("full", x.level.to_f32() / 100.0, motion.SETTLE)
+        v.stack("ring", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0) }) { mut v =>
             v.decorative()
-            let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(view_soft(s.settings.look)) })
-            v.text_box("name", name, .Fill, .Fixed(14.0), small)
-            v.row("level", ui.Box { h: .Fixed(17.0), align: .Center, gap: 2.0 }) { mut v =>
-                let low = x.level <= 20 && !x.charging
-                let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(if low { view_ink(.Failed) } else { view_white(1.0) }) })
-                v.text_box("value", "${x.level}%", .Hug, .Fixed(17.0), st)
-                if x.charging { v.system_symbol("bolt", "bolt.fill", 12.0, 9.0, 2u8, .Color { color: view_ink(.Done) }) }
+            v.canvas_static("arc", ui.Size { w: 38.0, h: 38.0 }) { mut c =>
+                let mid = ui.canvas.Pt.new(19.0, 19.0)
+                c.arc(mid, 17.5, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: 3.0, ink: view_veil(0.18) })
+                let ink = if x.level <= 20 { view_ink(.Failed) } else { view_veil(0.9) }
+                if full > 0.0 { c.ring(mid, 17.5, -1.5707964, 4.712389, full, ui.canvas.StrokeStyle { width: 3.0, ink, caps: ui.CAP_ROUND }) }
+            }
+            v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                view_icon(mut v, symbol, 26.0, size, 1u8, view_white(1.0))
+            }
+        }
+        v.row("text", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v => buds_level(mut v, x, 14.0) }
+        v.decorative()
+    }
+}
+
+/// Low, mid and high, as one capsule with a sliding thumb.
+priv fn buds_strength(mut v: ui.View<notch.Msg>, now: notch.BudsNoise, look: notch.Look) {
+    let at: u64 = match now { .Low => 0, .Mid => 1, _ => 2 }
+    let each = (VIEW_W - 2.0 * VIEW_MARGIN) / 3.0
+    v.stack("strength", ui.Box { h: .Fixed(BUDS_STRENGTH), style: v.style(view_plate(0.0, 0.0, .Capsule)) }) { mut v =>
+        let side = v.spring("side", at.to_f32(), motion.SETTLE)
+        v.row("thumb", ui.Box { h: .Fill, pad: ui.Insets { left: 2.5 + each * ui.nonneg_f32(side), top: 2.5, bottom: 2.5 } }) { mut v =>
+            v.decorative()
+            v.rect("plate", ui.Box { w: .Fixed(each - 5.0), h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(view_veil(0.22)) }) })
+        }
+        v.row("items", ui.Box { h: .Fill }) { mut v =>
+            for (name, symbol, level) in [("Low", "dial.low.fill", notch.BudsNoise.Low), ("Mid", "dial.medium.fill", .Mid), ("High", "dial.high.fill", .High)] {
+                let on = now == level
+                let ink = if on { view_white(1.0) } else { view_soft(look) }
+                v.row(name, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+                    v.on_click(.BudsDo(.Noise(level)))
+                    v.describe_label(name)
+                    v.describe_radio(on)
+                    view_icon(mut v, symbol, 18.0, 12.0, 1u8, ink)
+                    v.text_box("name", name, .Hug, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(ink) }))
+                    v.decorative()
+                }
             }
         }
     }
 }
 
-/// One segmented control across a whole row.
-priv fn buds_wide(mut v: ui.View<notch.Msg>, key: str, labels: [str], at: Option<u64>, pick: |u64| -> notch.Msg) {
-    v.row("${key}_row", ui.Box { h: .Fixed(VIEW_SETTING), align: .Center, justify: .Center }) { mut v =>
-        opt_choice(mut v, key, labels, at, BUDS_WIDE, pick)
-    }
-}
-
-priv fn buds_switch(mut v: ui.View<notch.Msg>, key: str, name: str, on: bool, first: bool, move msg: notch.Msg) {
-    v.stack(key, ui.Box { h: .Fixed(VIEW_SETTING) }) { mut v =>
-        if !first { opt_line(mut v, OPT_PAD) }
-        let press = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(view_veil(0.17)) })
-        v.row("row", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(OPT_PAD, 0.0), style: press }) { mut v =>
-            v.on_click(move msg)
-            v.describe_label(name)
-            v.describe_switch(on)
-            opt_text(mut v, "name", name, 13.0, ui.FACE_REGULAR, view_white(1.0))
-            v.decorative()
-            opt_switch(mut v, on)
+/// Five bars to click.
+priv fn buds_bars(mut v: ui.View<notch.Msg>, level: u8) {
+    v.row("bars", ui.Box { w: .Fixed(45.0), h: .Fixed(30.0) }) { mut v =>
+        for (name, step) in [("1", 1u8), ("2", 2u8), ("3", 3u8), ("4", 4u8), ("5", 5u8)] {
+            v.row(name, ui.Box { w: .Fixed(9.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(.BudsDo(.Bass(notch.BudsBass { on: true, level: step })))
+                v.describe_label("Bass level ${name}")
+                let st = v.style(ui.Style { corners: .Capsule, bg: .Some(view_veil(if step <= level { 1.0 } else { 0.25 })) })
+                v.rect("bar", ui.Box { w: .Fixed(4.0), h: .Fixed(6.0 + 3.0 * step.to_f32()), style: st })
+            }
         }
     }
 }
 
-priv fn buds_noise(b: notch.Buds, brief: bool, mut v: ui.View<notch.Msg>) {
-    let .Some(n) = b.noise else { return }
-    let strength = b.strength
-    let mode: u64 = match n { .Off => 0, .Transparency => 1, _ => 2 }
-    buds_wide(mut v, "mode", ["Off", "Transparency", "Noise cancelling"], .Some(mode)) { i =>
-        .BudsDo(.Noise(match i { 0 => .Off, 1 => .Transparency, _ => strength }))
-    }
-    if !n.cancels() || brief { return }
-    let at: u64 = match n { .Low => 0, .Mid => 1, .High => 2, _ => 3 }
-    buds_wide(mut v, "strength", ["Low", "Mid", "High", "Adaptive"], .Some(at)) { i =>
-        .BudsDo(.Noise(match i { 0 => .Low, 1 => .Mid, 2 => .High, _ => .Adaptive }))
+priv fn buds_preset_look(p: notch.BudsPreset) -> (str, str) {
+    match p {
+        .Dirac => ("Dirac Opteo", "wand.and.sparkles")
+        .Rock => ("Rock", "guitars.fill")
+        .Electronic => ("Electronic", "waveform")
+        .Pop => ("Pop", "music.note")
+        .Vocals => ("Vocals", "music.microphone")
+        .Classical => ("Classical", "pianokeys")
+        .Custom => ("Custom", "slider.horizontal.3")
     }
 }
 
-priv fn buds_sound(b: notch.Buds, mut v: ui.View<notch.Msg>) {
-    if b.preset is .Some(p) {
-        let at: u64 = match p { .Dirac => 0, .Rock => 1, .Electronic => 2, .Pop => 3, .Vocals => 4, .Classical => 5, .Custom => 6 }
-        buds_wide(mut v, "preset", ["Dirac", "Rock", "Electro", "Pop", "Vocals", "Classical", "Custom"], .Some(at)) { i =>
-            .BudsDo(.Preset(buds_presets()[i]))
+priv fn buds_next_preset(p: notch.BudsPreset) -> notch.BudsPreset {
+    let all = buds_presets()
+    for i in 0..all.len() { if all[i] == p { return all[(i + 1) % all.len()] } }
+    p
+}
+
+priv fn buds_tile(b: notch.Buds, t: BudsTile, look: notch.Look, mut v: ui.View<notch.Msg>) {
+    match t {
+        // Blood has no native menu to open, so a press moves to the next preset.
+        .Sound => if b.preset is .Some(p) {
+            let (name, symbol) = buds_preset_look(p)
+            view_tile(mut v, "Sound", symbol, name, false, look, .BudsDo(.Preset(buds_next_preset(p)))) { mut v =>
+                v.describe_click_label("Next preset")
+                view_icon(mut v, "chevron.up.chevron.down", 14.0, 10.0, 2u8, view_soft(look))
+            }
         }
+        .Bass => if b.bass is .Some(x) {
+            let value = if x.on { "Level ${x.level}" } else { "Off" }
+            view_tile(mut v, "Bass", "speaker.wave.3.fill", value, x.on, look, .BudsDo(.Bass(notch.BudsBass { on: !x.on, level: x.level }))) { mut v =>
+                buds_bars(mut v, if x.on { x.level } else { 0 })
+            }
+        }
+        .LowLag => if b.low_lag is .Some(on) { buds_switch(mut v, "Low lag", "gamecontroller.fill", on, look, .BudsDo(.LowLag(!on))) }
+        .InEar => if b.in_ear is .Some(on) { buds_switch(mut v, "In-ear", "ear.fill", on, look, .BudsDo(.InEar(!on))) }
     }
-    let .Some(x) = b.bass else { return }
-    buds_switch(mut v, "bass", "Ultra Bass", x.on, b.preset.is_none(), .BudsDo(.Bass(notch.BudsBass { on: !x.on, level: x.level })))
-    if !x.on { return }
-    v.row("level", ui.Box { h: .Fixed(VIEW_SETTING), align: .Center, pad: ui.Insets { left: OPT_PAD, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
-        opt_text(mut v, "name", "Bass level", 13.0, ui.FACE_REGULAR, view_white(1.0))
-        opt_choice(mut v, "levels", ["1", "2", "3", "4", "5"], .Some(x.level.to_u64() - 1), 204.0) { i =>
-            .BudsDo(.Bass(notch.BudsBass { on: true, level: i.to_u8() + 1 }))
+}
+
+priv fn buds_switch(mut v: ui.View<notch.Msg>, name: str, symbol: str, on: bool, look: notch.Look, move msg: notch.Msg) {
+    view_tile(mut v, name, symbol, if on { "On" } else { "Off" }, on, look, move msg) { mut v => v.describe_switch(on) }
+}
+
+priv fn buds_note(b: notch.Buds, look: notch.Look, mut v: ui.View<notch.Msg>) {
+    v.col("note", ui.Box { h: .Fixed(BUDS_BATTERY), align: .Center, justify: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(view_soft(look)) })
+        if b.link is .Connected && b.silent {
+            v.text_box("one", "Controls unavailable.", .Fill, .Fixed(15.0), st)
+            v.text_box("two", "Close other apps that use these earbuds.", .Fill, .Fixed(15.0), st)
+        } else {
+            v.text_box("one", if b.link is .Connected { "Reading battery and controls…" } else { buds_link_text(b.link) }, .Fill, .Fixed(15.0), st)
         }
     }
 }
 
 priv fn buds_page(s: notch.UiState, b: notch.Buds, mut v: ui.View<notch.Msg>) {
     let look = s.settings.look
-    let brief = s.buds_brief
-    v.row("head", ui.Box { h: .Fixed(BUDS_HEAD), align: .Center }) { mut v =>
-        view_icon_button(mut v, "back", "chevron.left", "Back", look, .ShowBuds(false))
-        v.col("text", ui.Box { gap: 1.0 }) { mut v =>
-            let font = ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
-            let title = v.style(ui.Style { font, color: .Some(view_white(1.0)) })
-            let name = view_fit(mut v, b.name, 300.0, font)
-            v.text_box("title", name, .Fill, .Fixed(18.0), title)
-            v.describe_heading()
-            let small = v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center), color: .Some(view_soft(look)) })
-            v.text_box("state", "Connected", .Fill, .Fixed(14.0), small)
+    let name = view_fit(mut v, b.name, 300.0, ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center))
+    view_page_bar(mut v, name, .ShowBuds(false)) { mut v =>
+        match b.link {
+            .Connected => view_icon_button(mut v, "power", "power", "Disconnect", .BudsDo(.Disconnect))
+            .Away | .Failed => view_icon_button(mut v, "connect", "arrow.clockwise", "Connect", .BudsDo(.Connect))
+            .Connecting => {}
         }
-        v.spacer("even", .Fixed(32.0), .Fixed(1.0))
+    }
+    if buds_has_note(b) {
+        buds_note(b, look, mut v)
+        return
     }
     if buds_has_battery(b) {
-        v.spacer("battery_gap", .Fill, .Fixed(BUDS_SPACE))
         v.row("battery", ui.Box { h: .Fixed(BUDS_BATTERY) }) { mut v =>
-            buds_charge(s, mut v, "Left", "earbud.left", b.left)
-            buds_charge(s, mut v, "Right", "earbud.right", b.right)
-            buds_charge(s, mut v, "Case", "earbuds.case", b.box)
+            buds_charge(mut v, "Left", "earbud.left", 16.0, b.left)
+            buds_charge(mut v, "Right", "earbud.right", 16.0, b.right)
+            buds_charge(mut v, "Case", "earbuds.case", 13.0, b.box)
         }
     }
-    if !b.known() {
-        v.col("note", ui.Box { h: .Fixed(BUDS_NOTE), align: .Center, justify: .Center }) { mut v =>
-            let st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(view_soft(look)) })
-            if b.silent {
-                v.text_box("one", "Controls unavailable.", .Fill, .Fixed(16.0), st)
-                v.text_box("two", "Close other apps that use these earbuds.", .Fill, .Fixed(16.0), st)
-            } else {
-                v.text_box("wait", "Loading controls…", .Fill, .Fixed(16.0), st)
+    if b.noise is .Some(n) {
+        v.spacer("noise_gap", .Fill, .Fixed(VIEW_SPACE))
+        v.row("noise", ui.Box { h: .Fixed(VIEW_ORB) }) { mut v =>
+            view_orb(mut v, "Off", "person.fill", n is .Off, look, .BudsDo(.Noise(.Off)))
+            view_orb(mut v, "Transparency", "person.and.background.dotted", n is .Transparency, look, .BudsDo(.Noise(.Transparency)))
+            view_orb(mut v, "Adaptive", "sparkles", n is .Adaptive, look, .BudsDo(.Noise(.Adaptive)))
+            let fixed = if b.strength is .Adaptive { notch.BudsNoise.High } else { b.strength }
+            view_orb(mut v, "Noise cancelling", "person.and.background.striped.horizontal", buds_fixed_strength(b), look, .BudsDo(.Noise(fixed)))
+        }
+        if buds_fixed_strength(b) {
+            v.spacer("strength_gap", .Fill, .Fixed(VIEW_SPACE))
+            buds_strength(mut v, n, look)
+        }
+    }
+    let tiles = buds_tiles(b)
+    v.col("tiles", ui.Box {}) { mut v =>
+        for i in 0..(tiles.len() + 1) / 2 {
+            v.row_ix(i, ui.Box { h: .Fixed(VIEW_SPACE + VIEW_TILE), align: .End, gap: VIEW_SPACE }) { mut v =>
+                buds_tile(b, tiles[2 * i], look, mut v)
+                if 2 * i + 1 < tiles.len() { buds_tile(b, tiles[2 * i + 1], look, mut v) }
+                else if tiles.len() > 1 { v.spacer("none", .Fill, .Fixed(1.0)) }
             }
         }
     }
-    let noise = buds_noise_rows(b, brief)
-    if noise > 0 {
-        v.spacer("noise_gap", .Fill, .Fixed(BUDS_SPACE))
-        opt_group(mut v, "noise", noise) { mut v => buds_noise(b, brief, mut v) }
-    }
-    if brief { return }
-    let sound = buds_sound_rows(b)
-    if sound > 0 {
-        v.spacer("sound_gap", .Fill, .Fixed(BUDS_SPACE))
-        opt_group(mut v, "sound", sound) { mut v => buds_sound(b, mut v) }
-    }
-    let more = buds_more_rows(b)
-    if more > 0 {
-        v.spacer("more_gap", .Fill, .Fixed(BUDS_SPACE))
-        opt_group(mut v, "more", more) { mut v =>
-            if b.low_lag is .Some(on) { buds_switch(mut v, "low_lag", "Low lag mode", on, true, .BudsDo(.LowLag(!on))) }
-            if b.in_ear is .Some(on) { buds_switch(mut v, "in_ear", "In-ear detection", on, b.low_lag.is_none(), .BudsDo(.InEar(!on))) }
-        }
-    }
-    v.spacer("leave_gap", .Fill, .Fixed(BUDS_SPACE))
-    opt_group(mut v, "leave", 1) { mut v => opt_leave(mut v, "disconnect", "Disconnect", .BudsDo(.Disconnect)) }
 }

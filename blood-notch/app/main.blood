@@ -27,6 +27,8 @@ struct App {
     dismissed: bool = false
     /// When the glass started to fade in.
     glass_ns: u64 = 0
+    /// The glass opacity last given to its window.
+    glass_now: f32 = 0.0
     /// When `ui.now_ms` was last read.
     drawn_ns: u64 = 0
 }
@@ -47,11 +49,6 @@ fn glass_shown(a: App) -> bool { a.ui.expanded && a.ui.settings.look is .Glass }
 fn glass_alpha(a: App, now: u64) -> f32 {
     if !glass_shown(a) || now < a.glass_ns + GLASS_WAIT { return 0.0 }
     ui.clamp01((now - a.glass_ns - GLASS_WAIT).to_f32() / GLASS_FADE.to_f32())
-}
-
-/// Whether the collapsed notch shows the spinner.
-fn spinning(a: App) -> bool {
-    !a.ui.expanded && ears(a.ui) is .Some(e) && e.status is .Working
 }
 
 /// Fits the window to the content.
@@ -114,7 +111,6 @@ fn follow_buds(mut a: App, quiet: bool, now: u64) needs { notch.BudsSys, notch.M
     run_buds(a.buds.see(mut a.ui.buds, buds_seen(), now))
     if !bytes.is_empty() { a.buds.hear(mut a.ui.buds, bytes) }
     let is = buds_connected(a.ui.buds)
-    if !is { a.ui.buds_open = false }
     if was || !is || quiet { return }
     let pointed = a.ui.expanded && pointer_inside(a)
     expand(mut a, true, now)
@@ -190,8 +186,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
         while r.next(mut a, shell, { id, a, mut v => if id is .Shape {
             // Between the resize and the present, so no frame shows the window off centre.
             place_window(a.screen)
-            let (dx, y) = ear_spot(a.ui)
-            show_spinner(spinning(a), a.calm, dx, y)
+            show_rings(ring_spots(a.ui), a.calm)
             draw_notch(a.ui, mut v)
         } }, { mut a, move m, mut c =>
             let now = ui.WindowHost.now_ns()
@@ -291,8 +286,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                 r.wake_now()
             }
             place_window(a.screen)
-            let (dx, y) = ear_spot(a.ui)
-            show_spinner(spinning(a), a.calm, dx, y)
+            show_rings(ring_spots(a.ui), a.calm)
             if a.ui.logos.is_none() {
                 let ids: [ui.ImageId; 5] = [ui.ImageId.none(); 5]
                 let _ = r.with_window(.Shape) { mut w => load_logos(mut w, mut ids) }
@@ -301,13 +295,13 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
             }
             if glass_shown(a) {
                 let alpha = glass_alpha(a, ui.WindowHost.now_ns())
-                let _ = r.with_window(.Glass) { mut w =>
-                    let k = ui.GlassKnobs.glass(.Regular, 24.0)
+                if alpha != a.glass_now && (r.with_window(.Glass) { mut w =>
+                    let k = ui.GlassKnobs.glass(.Regular, VIEW_RADIUS)
                     k.glass_opacity = alpha
                     let _ = w.set_glass(k)
-                }
+                }) { a.glass_now = alpha }
                 if alpha < 1.0 { r.wake_now() }
-            }
+            } else { a.glass_now = 0.0 }
         }
     }
     0

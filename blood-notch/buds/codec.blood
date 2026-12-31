@@ -69,7 +69,7 @@ pub fn buds_apply(mut b: notch.Buds, f: notch.BudsFrame) {
             if p[i * 3] != 1 { continue }
             if codec_noise(p[i * 3 + 1]) is .Some(n) {
                 b.noise = .Some(n)
-                if n.cancels() { b.strength = n }
+                if n.cancels() && !(n is .Adaptive) { b.strength = n }
             }
         }
     }
@@ -100,7 +100,7 @@ pub fn buds_write(mut b: notch.Buds, c: notch.BudsCommand) -> Option<notch.BudsW
         .Connect | .Disconnect => .None
         .Noise(n) => {
             b.noise = .Some(n)
-            if n.cancels() { b.strength = n }
+            if n.cancels() && !(n is .Adaptive) { b.strength = n }
             .Some(notch.BudsWrite { command: 0xF00F, payload: [1, codec_noise_byte(n), 0], ask: ASK_NOISE })
         }
         .Preset(p) => {

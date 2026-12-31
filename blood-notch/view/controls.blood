@@ -1,0 +1,105 @@
+/// Round buttons, tiles and the highlight they share, as in Control Center.
+namespace notch
+
+/// How far the highlight of the control `key` has faded in: `1` under the pointer.
+priv fn view_lit(mut v: ui.View<notch.Msg>, key: str) -> f32 {
+    let id = v.scope_id().child(key)
+    let over = v.hover_within(id)
+    ui.clamp01(v.spring("${key}/hover", if over { 1.0 } else { 0.0 }, VIEW_HOVER))
+}
+
+/// A clickable box whose highlight fades in under the pointer and out behind it.
+priv fn view_hover(mut v: ui.View<notch.Msg>, key: str, radius: f32) -> ui.StyleId {
+    let bg = view_veil(0.08).scale_alpha(view_lit(mut v, key))
+    v.style(ui.Style { radius, squircle: true, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(view_veil(0.14)) })
+}
+
+/// The surface of a control: a veil of white with a light upper edge, or solid white while `on`.
+priv fn view_plate(lit: f32, on: f32, corners: ui.CornerShape) -> ui.Style {
+    let bg = view_veil(view_lerp(view_lerp(0.1, 0.15, lit), 1.0, on))
+    ui.Style {
+        corners, radius: 20.0, inherit_hover: true
+        bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(view_veil(view_lerp(0.22, 0.86, on)))
+        // The pill's rim is lit from above.
+        glass: .Pill, glass_rim: .Some(ui.GlassRim { width: 0.75, sheen: 0.0, corner: 0.0 })
+        border_w: 0.75, border: .Some(view_white(0.045 * (1.0 - on)))
+    }
+}
+
+priv fn view_ink_on(on: f32) -> ui.Color { if on > 0.5 { view_black(1.0) } else { view_white(1.0) } }
+
+priv fn view_icon(mut v: ui.View<notch.Msg>, symbol: str, box: f32, size: f32, weight: u8, ink: ui.Color) {
+    v.system_symbol("icon", symbol, box, size, weight, .Color { color: ink })
+    v.decorative()
+}
+
+/// A small round button in a bar.
+priv fn view_icon_button(mut v: ui.View<notch.Msg>, key: str, symbol: str, label: str, move msg: notch.Msg) {
+    let st = v.style(view_plate(view_lit(mut v, key), 0.0, .Circle))
+    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        view_icon(mut v, symbol, 22.0, 13.0, 1u8, view_white(1.0))
+    }
+}
+
+/// The top of a page: back, its title, and one action.
+priv fn view_page_bar(mut v: ui.View<notch.Msg>, title: str, move back: notch.Msg, action: |mut ui.View<notch.Msg>| -> ()) {
+    v.col("head", ui.Box { h: .Fixed(VIEW_BAR) }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
+            view_icon_button(mut v, "back", "chevron.left", "Back", move back)
+            let st = v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), color: .Some(view_white(1.0)) })
+            v.text_box("title", title, .Fill, .Fixed(18.0), st)
+            v.describe_heading()
+            v.row("end", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) }) { mut v => action(mut v) }
+        }
+    }
+}
+
+/// The name below a round button.
+priv fn view_orb_name(mut v: ui.View<notch.Msg>, name: str, on: bool, look: notch.Look) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center), color: .Some(if on { view_white(1.0) } else { view_soft(look) }) })
+    v.text_box("name", name, .Fill, .Fixed(14.0), st)
+    v.decorative()
+}
+
+/// A round button for an icon with its name below: white while chosen.
+priv fn view_orb(mut v: ui.View<notch.Msg>, name: str, symbol: str, on: bool, look: notch.Look, move msg: notch.Msg) {
+    let lit = view_lit(mut v, name)
+    v.col(name, ui.Box { h: .Fixed(VIEW_ORB), align: .Center, gap: 6.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(name)
+        v.describe_radio(on)
+        let full = ui.clamp01(v.spring("on", if on { 1.0 } else { 0.0 }, motion.SETTLE))
+        let st = v.style(view_plate(lit, full, .Circle))
+        v.row("plate", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            view_icon(mut v, symbol, 34.0, 18.0, 1u8, view_ink_on(full))
+        }
+        view_orb_name(mut v, name, on, look)
+    }
+}
+
+/// A rounded tile with an icon, a title, its value, and `extra` at its right end.
+priv fn view_tile(
+    mut v: ui.View<notch.Msg>, name: str, symbol: str, value: str, on: bool, look: notch.Look, move msg: notch.Msg,
+    extra: |mut ui.View<notch.Msg>| -> (),
+) {
+    let st = v.style(view_plate(view_lit(mut v, name), 0.0, .Squircle))
+    v.row(name, ui.Box { h: .Fixed(VIEW_TILE), align: .Center, gap: 9.0, pad: ui.Insets { left: 9.0, right: 12.0 }, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label("${name}, ${value}")
+        let full = ui.clamp01(v.spring("on", if on { 1.0 } else { 0.0 }, motion.SETTLE))
+        let disc = v.style(ui.Style { corners: .Circle, bg: .Some(view_veil(view_lerp(0.14, 1.0, full))) })
+        v.row("disc", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center, style: disc }) { mut v =>
+            view_icon(mut v, symbol, 28.0, 14.0, 1u8, view_ink_on(full))
+        }
+        v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+            v.decorative()
+            let title = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(view_white(1.0)) })
+            v.text_box("title", name, .Fill, .Fixed(15.0), title)
+            let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(view_soft(look)) })
+            v.text_box("value", value, .Fill, .Fixed(14.0), small)
+        }
+        extra(mut v)
+    }
+}

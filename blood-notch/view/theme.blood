@@ -3,18 +3,25 @@ namespace notch
 
 priv const VIEW_W: f32 = 400.0
 priv const VIEW_EAR: f32 = 38.0
-priv const VIEW_ROW: f32 = 44.0
+priv const VIEW_ROW: f32 = 46.0
 priv const VIEW_GAP: f32 = 2.0
-priv const VIEW_MARGIN: f32 = 8.0
-priv const VIEW_FOOT: f32 = 32.0
+/// Corner radius of the open panel; the glass window behind it needs the same.
+pub const VIEW_RADIUS: f32 = 32.0
+/// The radius at which Blood's smooth corner follows a 32 point corner of the system.
+priv const VIEW_CURVE: f32 = 40.0
+/// Between the panel's edge and its content.
+priv const VIEW_MARGIN: f32 = 12.0
+/// The line of round buttons at the bottom of the list, and at the top of other pages.
+priv const VIEW_BAR: f32 = 44.0
+priv const VIEW_SPACE: f32 = 10.0
+/// A round button with its name.
+priv const VIEW_ORB: f32 = 72.0
+priv const VIEW_TILE: f32 = 52.0
 priv const VIEW_EMPTY: f32 = 56.0
-priv const VIEW_SETTING: f32 = 40.0
-priv const VIEW_CAPTION: f32 = 28.0
 /// Side of the logo and its badge.
 priv const VIEW_GLYPH: f32 = 26.0
 /// Diameter of the working ring.
 priv const VIEW_RING: f32 = 22.0
-priv const VIEW_TEXT_W: f32 = 262.0
 priv const VIEW_MAX_ROWS: u64 = 5
 priv const VIEW_FLARE: f32 = 12.0
 /// Space around the open shape for spring overshoot and its shadow.
@@ -78,13 +85,15 @@ priv fn view_ink(s: notch.Status) -> ui.Color {
 /// Secondary text: brighter on glass, where the desktop can lighten the panel.
 priv fn view_soft(l: notch.Look) -> ui.Color {
     match l {
-        .Black => ui.Color.srgb(161u8, 161u8, 166u8, 1.0)
-        .Glass => ui.Color.srgb(214u8, 214u8, 219u8, 1.0)
+        .Black => ui.Color.srgb(158u8, 158u8, 158u8, 1.0)
+        .Glass => ui.Color.srgb(199u8, 199u8, 199u8, 1.0)
     }
 }
 
 /// `text` shortened with an ellipsis so that it fits `max` points.
 priv fn view_fit(mut v: ui.View<notch.Msg>, text: str, max: f32, font: ui.Font) -> str {
+    // No letter is wider than the type size, so short texts need no measuring.
+    if text.len().to_f32() * font.size_pt <= max { return text.clone() }
     let w = v.measure_text(text, font)
     if w <= max { return text.clone() }
     let keep = text.len().to_f32() * max / w

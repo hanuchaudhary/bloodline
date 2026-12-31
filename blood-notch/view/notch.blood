@@ -33,6 +33,7 @@ priv fn view_ears(s: notch.UiState, mut v: ui.View<notch.Msg>, alpha: f32, swell
         let top = ears(s)
         v.row("left", ui.Box { w: .Fixed(VIEW_EAR), align: .Center, justify: .Center }) { mut v =>
             if top is .Some(e) { view_glyph(s, e.provider, e.status, false, mut v, swell) }
+            else if shows_buds_ear(s) { buds_glyph(.Connecting, false, mut v) }
         }
         v.spacer("camera", .Fixed(gap), .Fixed(1.0))
         v.row("right", ui.Box { w: .Fixed(VIEW_EAR), align: .Center, justify: .Center }) { mut v =>
@@ -66,9 +67,8 @@ priv fn view_panel(s: notch.UiState, mut v: ui.View<notch.Msg>, open: f32, swell
 
 /// Draws the notch centred at the top edge of the window.
 pub fn draw_notch(s: notch.UiState, mut v: ui.View<notch.Msg>) {
-    let top = ears(s)
     let open = v.spring("open", if s.expanded { 1.0 } else { 0.0 }, VIEW_MORPH)
-    let wide = v.spring("ears", if top is .Some(_) { 1.0 } else { 0.0 }, VIEW_MORPH)
+    let wide = v.spring("ears", if view_has_ears(s) { 1.0 } else { 0.0 }, VIEW_MORPH)
     let tall = v.spring("tall", view_open_h(s), motion.REFLOW)
     let needing = view_needing(s).to_f32()
     let pulse = v.spring("pulse", needing, VIEW_PULSE)
@@ -79,19 +79,22 @@ pub fn draw_notch(s: notch.UiState, mut v: ui.View<notch.Msg>) {
     let w = view_lerp(view_rest_w(s, wide), VIEW_W, open)
     let rest_h = if s.has_notch { s.notch_h } else { VIEW_PILL_H }
     let h = std.num.max<f32>(rest_h, view_lerp(rest_h, tall, open))
-    let r = view_lerp(if s.has_notch { 10.0 } else { VIEW_PILL_H * 0.5 }, 24.0, part)
+    let rest_r = if s.has_notch { 10.0 } else { VIEW_PILL_H * 0.5 }
+    let r = view_lerp(rest_r, VIEW_CURVE, part)
+    // Blood clips to circular corners, which at this radius lie on the smooth ones.
+    let clip_r = view_lerp(rest_r, VIEW_RADIUS, part)
     let flare = if s.has_notch { view_lerp(6.0 * ui.clamp01(wide), VIEW_FLARE, part) } else { 0.0 }
     let r_top = if s.has_notch { 0.0 } else { r }
+    let clip_top = if s.has_notch { 0.0 } else { clip_r }
 
     if s.expanded { v.key(ui.KeyIn.Escape, ui.Mods {}, .Collapse) }
     v.col("root", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: if s.has_notch { 0.0 } else { VIEW_PILL_TOP }, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("shape", ui.Box { w: .Fixed(w + 2.0 * flare), h: .Fixed(h) }) { mut v =>
             view_flare(mut v, "flare_l", flare, true)
             let body = v.style(ui.Style {
-                bg: .Some(view_black(if glass { view_lerp(1.0, 0.55, view_ramp(0.0, 0.8, part)) } else { 1.0 }))
+                bg: .Some(view_black(if glass { 1.0 - view_ramp(0.0, 0.8, part) } else { 1.0 }))
                 radii: .Some(ui.CornerRadii { tl: r_top, tr: r_top, br: r, bl: r })
                 squircle: true
-                clip_children: true
                 shadow_blur: 18.0
                 shadow_dy: 6.0
                 shadow_alpha: if glass { 0.0 } else { 0.4 * part }
@@ -100,15 +103,19 @@ pub fn draw_notch(s: notch.UiState, mut v: ui.View<notch.Msg>) {
                 if !s.expanded {
                     v.on_click(.Expand)
                     let sum = view_summary(s)
-                    v.describe_label(if sum.is_empty() { "No agents running" } else { "Agents: ${sum}" })
+                    v.describe_label(if shows_buds_ear(s) { "Earbuds connecting" } else if sum.is_empty() { "No agents running" } else { "Agents: ${sum}" })
                 }
-                if glass && s.has_notch { view_glass_band(s, mut v) }
-                v.row("mid_ears", ui.Box { h: .Fixed(rest_h), justify: .Center }) { mut v =>
-                    view_ears(s, mut v, ui.clamp01(wide) * (1.0 - view_ramp(0.0, 0.35, part)), swell)
+                let inside = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: clip_top, tr: clip_top, br: clip_r, bl: clip_r }), clip_children: true })
+                v.stack("inside", ui.Box { h: .Fill, style: inside }) { mut v =>
+                    if glass && part > 0.0 { view_shade(mut v, view_band(s), h) }
+                    v.row("mid_ears", ui.Box { h: .Fixed(rest_h), justify: .Center }) { mut v =>
+                        view_ears(s, mut v, ui.clamp01(wide) * (1.0 - view_ramp(0.0, 0.35, part)), swell)
+                    }
+                    if s.expanded || open > 0.7 {
+                        v.row("mid_panel", ui.Box { h: .Fill, justify: .Center }) { mut v => view_panel(s, mut v, open, swell) }
+                    }
                 }
-                if s.expanded || open > 0.7 {
-                    v.row("mid_panel", ui.Box { h: .Fill, justify: .Center }) { mut v => view_panel(s, mut v, open, swell) }
-                }
+                if part > 0.0 { view_rim(mut v, w, h, r, part * if glass { 0.36 } else { 0.2 }) }
             }
             v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move e =>
                 match e.kind { .Leave => .Send(.Hover(false)), .Move => .Send(.Hover(true)), _ => .Pass }
@@ -118,13 +125,57 @@ pub fn draw_notch(s: notch.UiState, mut v: ui.View<notch.Msg>) {
     }
 }
 
-/// Solid black beside the camera housing, melting into the glass below it.
-priv fn view_glass_band(s: notch.UiState, mut v: ui.View<notch.Msg>) {
-    v.col("band", ui.Box { h: .Fill }) { mut v =>
+/// Black at the camera, clearing towards the lower edge as in Siri: two gradients, since each has two stops.
+priv fn view_shade(mut v: ui.View<notch.Msg>, band: f32, h: f32) {
+    let top = std.num.min<f32>(band, h * 0.5)
+    v.col("shade", ui.Box { h: .Fill }) { mut v =>
         v.decorative()
-        let solid = v.style(ui.Style { bg: .Some(view_black(1.0)) })
-        v.rect("solid", ui.Box { h: .Fixed(s.notch_h), style: solid })
-        let melt = v.style(ui.Style { gradient: .Some(ui.Gradient { from: view_black(1.0), to: view_black(0.0), vertical: true }) })
-        v.rect("melt", ui.Box { h: .Fixed(20.0), style: melt })
+        v.rect("solid", ui.Box { h: .Fixed(top), style: v.style(ui.Style { bg: .Some(view_black(1.0)) }) })
+        let upper = (h - top) * 0.45
+        let melt = v.style(ui.Style { gradient: .Some(ui.Gradient { from: view_black(1.0), to: view_black(0.8), vertical: true }) })
+        v.rect("melt", ui.Box { h: .Fixed(upper), style: melt })
+        let clear = v.style(ui.Style { gradient: .Some(ui.Gradient { from: view_black(0.8), to: view_black(0.44), vertical: true }) })
+        v.rect("clear", ui.Box { h: .Fixed(h - top - upper), style: clear })
     }
+}
+
+/// Pieces of each corner.
+priv const RIM_STEPS: u64 = 10
+priv const RIM_LAST: u64 = 2 * RIM_STEPS + 3
+
+/// Point `i` of the lower outline, from halfway up the left side to halfway up the right one, `out` points
+/// outside it.
+priv fn view_edge(i: u64, w: f32, h: f32, r: f32, power: f32, out: f32) -> ui.canvas.Pt {
+    let left = i <= RIM_STEPS + 1
+    if i == 0 || i == RIM_LAST { return ui.canvas.Pt.new(if left { -out } else { w + out }, h * 0.5) }
+    // From 0 at a side to 1 at the bottom.
+    let turn = (if left { i - 1 } else { RIM_LAST - 1 - i }).to_f32() / RIM_STEPS.to_f32() * 1.5707964
+    let x = r - (r + out) * std.f32.pow(std.num.max<f32>(0.0, std.f32.cos(turn)), power)
+    ui.canvas.Pt.new(if left { x } else { w - x }, h - r + (r + out) * std.f32.pow(std.f32.sin(turn), power))
+}
+
+/// Light along the lower edge, fading out halfway up the sides. A strip that follows Blood's own corner curve.
+priv fn view_rim(mut v: ui.View<notch.Msg>, w: f32, h: f32, radius: f32, level: f32) {
+    v.canvas_static("rim", ui.Size { w, h }) { mut c =>
+        let half = std.num.min<f32>(w, h) * 0.5
+        let r = std.num.min<f32>(radius, half)
+        if r < 4.0 { return }
+        // The curve is a superellipse that turns into a circle as the shape becomes a pill.
+        let power = 2.0 / view_lerp(2.7, 2.0, view_ramp(0.55, 0.95, r / half))
+        let sharp = ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+        let out_a = view_edge(0, w, h, r, power, 0.0)
+        let in_a = view_edge(0, w, h, r, power, -0.75)
+        let ink_a = view_white(0.0)
+        for i in 1..RIM_LAST + 1 {
+            let out_b = view_edge(i, w, h, r, power, 0.0)
+            let in_b = view_edge(i, w, h, r, power, -0.75)
+            let ink_b = view_veil(level * ui.clamp01(2.0 * in_b.y / h - 1.0))
+            c.tri(out_a, out_b, in_b, ink_a, ink_b, ink_b, sharp)
+            c.tri(in_b, in_a, out_a, ink_b, ink_a, ink_a, sharp)
+            out_a = out_b
+            in_a = in_b
+            ink_a = ink_b
+        }
+    }
+    v.decorative()
 }

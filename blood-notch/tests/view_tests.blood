@@ -44,7 +44,7 @@ priv fn vt_scene(a: VtApp) -> ui.Scene<notch.Msg> {
 }
 
 priv fn vt_body() -> ui.Id { ui.key("root").child("shape").child("body") }
-priv fn vt_panel() -> ui.Id { vt_body().child("mid_panel").child("panel") }
+priv fn vt_panel() -> ui.Id { vt_body().child("inside").child("mid_panel").child("panel") }
 
 test "clicking anywhere on a row opens its session" {
     let a = vt_app([vt_session("one", .Working, 5000), vt_session("two", .Failed, 5000)], true)
@@ -73,13 +73,13 @@ test "the gear opens settings, where look and providers change" {
     assert a.ui.settings_open
     vt_run(mut w, mut a, mut sh, 3000, 1000)
     let page = vt_panel().child("options")
-    w.input_with(mut a, .Activate { id: page.child("appearance").child("look").child("choice").child("items").child("Glass") }, vt_draw, vt_on)
+    w.input_with(mut a, .Activate { id: page.child("look").child("Glass") }, vt_draw, vt_on)
     assert a.ui.settings.look is .Glass
-    w.input_with(mut a, .Activate { id: page.child("agents").child("Codex").child("row") }, vt_draw, vt_on)
+    w.input_with(mut a, .Activate { id: page.child("agents").child("Codex") }, vt_draw, vt_on)
     assert !a.ui.settings.codex
-    w.input_with(mut a, .Activate { id: page.child("leave").child("quit") }, vt_draw, vt_on)
+    w.input_with(mut a, .Activate { id: page.child("head").child("bar").child("end").child("power") }, vt_draw, vt_on)
     assert a.log[a.log.len() - 1] is .Quit
-    w.input_with(mut a, .Activate { id: page.child("head").child("back") }, vt_draw, vt_on)
+    w.input_with(mut a, .Activate { id: page.child("head").child("bar").child("back") }, vt_draw, vt_on)
     assert !a.ui.settings_open
 }
 
@@ -126,16 +126,21 @@ test "no frames are asked for once still, open or closed" {
     assert !w.wants_frame()
 }
 
-test "a working glyph moves, except with reduced motion" {
-    let a = vt_app([vt_session("one", .Working, 1000)], true)
-    let w = vt_scene(a)
-    let sh = ui.FakeShell {}
-    vt_run(mut w, mut a, mut sh, 1000, 1000)
-    assert w.wants_frame()
-    w.prefer(.Reduced)
-    w.invalidate()
-    vt_run(mut w, mut a, mut sh, 3000, 1000)
-    assert !w.wants_frame()
+test "an open list leaves its rings to Core Animation until it scrolls" {
+    let few: Vec<notch.Session> = [vt_session("one", .Working, 1000)]
+    let many: Vec<notch.Session> = []
+    for i in 0..7u64 { many.push(vt_session("s${i}", .Working, 1000)) }
+    for (list, moves) in [(few, false), (many, true)] {
+        let a = vt_app(list.clone(), true)
+        let w = vt_scene(a)
+        let sh = ui.FakeShell {}
+        vt_run(mut w, mut a, mut sh, 1000, 1000)
+        assert w.wants_frame() == moves
+        w.prefer(.Reduced)
+        w.invalidate()
+        vt_run(mut w, mut a, mut sh, 3000, 1000)
+        assert !w.wants_frame()
+    }
 }
 
 test "a collapsed working glyph leaves the frame rate to its timer" {
@@ -202,4 +207,49 @@ test "the closed notch wakes only when its text or ears change" {
 
 test "a finished session stops waking the closed notch after its hold" {
     assert next_change_ms(vt_app([vt_session("a", .Done, 9000)], false).ui) == 30000
+}
+
+test "every page of the open panel is exactly as tall as the window allows" {
+    for n in [0u64, 1, 5, 7] {
+        for options in [false, true] {
+            let rows: Vec<notch.Session> = []
+            for i in 0..n { rows.push(vt_session("s${i}", .Idle, 5000)) }
+            let a = vt_app(rows, true)
+            a.ui.settings_open = options
+            let w = vt_scene(a)
+            let sh = ui.FakeShell {}
+            vt_run(mut w, mut a, mut sh, 1000, 1500)
+            let .Some(r) = w.rect_of(vt_panel().child(if options { "options" } else { "agents" })) else { assert false; return }
+            let gap = panel_size(a.ui).h - (r.y + r.h)
+            assert (gap - if options { VIEW_MARGIN } else { 4.0 }).abs() < 0.5
+            assert !w.wants_frame()
+        }
+    }
+}
+
+test "a glass panel comes to rest too" {
+    let a = vt_app([vt_session("one", .Idle, 5000)], false)
+    a.ui.settings.look = .Glass
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 500)
+    a.ui.expanded = true
+    w.invalidate()
+    vt_run(mut w, mut a, mut sh, 1510, 2000)
+    assert !w.wants_frame()
+    assert w.rect_of(vt_body().child("inside").child("shade").child("clear")) is .Some(_)
+    assert w.rect_of(vt_body().child("rim")) is .Some(_)
+}
+
+test "a ring turns beside each working session, and none on a list that scrolls" {
+    let a = vt_app([vt_session("a", .Failed, 0), vt_session("b", .Working, 0), vt_session("c", .Working, 0)], true)
+    assert ring_spots(a.ui) == [-165.0, 36.0 + 48.0 + 23.0, -165.0, 36.0 + 96.0 + 23.0]
+    a.ui.settings_open = true
+    assert ring_spots(a.ui).is_empty()
+    a.ui.settings_open = false
+    for i in 0..4u64 { a.ui.snap.sessions.push(vt_session("m${i}", .Working, 0)) }
+    assert ring_spots(a.ui).is_empty()
+    a.ui.expanded = false
+    a.ui.snap.sessions = [vt_session("b", .Working, 0)]
+    assert ring_spots(a.ui).len() == 2
 }

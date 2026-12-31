@@ -10,6 +10,14 @@ priv fn shot_draw(s: Shot, mut v: ui.View<notch.Msg>) {
             from: ui.Color.srgb(118u8, 118u8, 118u8, 1.0), to: ui.Color.srgb(142u8, 142u8, 142u8, 1.0), vertical: true
         }) })
         v.rect("paper", ui.Box { h: .Fill, style: desk })
+        if s.ui.expanded && s.ui.settings.look is .Glass {
+            // Stands in for the native glass. On screen it mixes with the panel in sRGB, here in linear light, so it is
+            // darker than the real one to look the same.
+            let p = panel_size(s.ui)
+            let pane = v.style(ui.Style { radius: VIEW_RADIUS, bg: .Some(ui.Color.srgb(88u8, 88u8, 92u8, 1.0)) })
+            let top = if s.ui.has_notch { 0.0 } else { VIEW_PILL_TOP }
+            v.row("glass", ui.Box { h: .Fixed(p.h + top), align: .End, justify: .Center }) { mut v => v.rect("pane", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: pane }) }
+        }
         v.col("notch", ui.Box { h: .Fill }) { mut v => draw_notch(s.ui, mut v) }
         if s.ui.has_notch {
             let st = v.style(ui.Style { bg: .Some(ui.Color.srgb(26u8, 26u8, 28u8, 1.0)), radii: .Some(ui.CornerRadii { bl: 9.0, br: 9.0 }) })
@@ -106,22 +114,28 @@ pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     options.settings_open = true
     options.settings.gemini = false
     ok = render_png(options, "${dir}/settings.png") && ok
+    options.settings.look = .Glass
+    ok = render_png(options, "${dir}/settings_glass.png") && ok
     ok = render_png(shot_state([], true), "${dir}/empty.png") && ok
     let buds = notch.Buds {
         name: "CMF Buds 2", link: .Connected, left: .Some(notch.BudsCharge { level: 84 })
         right: .Some(notch.BudsCharge { level: 18 }), box: .Some(notch.BudsCharge { level: 62, charging: true })
-        noise: .Some(.High), preset: .Some(.Pop), bass: .Some(notch.BudsBass { on: true, level: 3 })
+        noise: .Some(.Mid), preset: .Some(.Pop), bass: .Some(notch.BudsBass { on: true, level: 3 })
         low_lag: .Some(false), in_ear: .Some(true)
     }
     ok = shot_buds(buds, true, false, .Black, "${dir}/buds_page.png") && ok
     ok = shot_buds(buds, true, false, .Glass, "${dir}/buds_page_glass.png") && ok
-    ok = shot_buds(buds, true, true, .Black, "${dir}/buds_brief.png") && ok
-    ok = shot_buds(buds, false, false, .Black, "${dir}/buds_row.png") && ok
+    ok = shot_buds(buds, false, false, .Black, "${dir}/buds_chip.png") && ok
     let plain = notch.Buds { noise: .Some(.Off), box: .None, bass: .Some(notch.BudsBass { on: false, level: 1 }), ..buds.clone() }
     ok = shot_buds(plain, true, false, .Black, "${dir}/buds_plain.png") && ok
     for (link, name) in [(notch.BudsLink.Away, "away"), (.Connecting, "connecting"), (.Failed, "failed")] {
         ok = shot_buds(notch.Buds { name: "CMF Buds 2", link }, false, false, .Black, "${dir}/buds_${name}.png") && ok
     }
+    ok = shot_buds(notch.Buds { name: "CMF Buds 2" }, true, false, .Glass, "${dir}/buds_page_away.png") && ok
+    ok = shot_buds(notch.Buds { noise: .Some(.Adaptive), in_ear: .None, ..buds.clone() }, true, false, .Glass, "${dir}/buds_adaptive.png") && ok
+    let ear = shot_state([], false)
+    ear.buds = .Some(notch.Buds { name: "CMF Buds 2", link: .Connecting })
+    ok = render_png(ear, "${dir}/collapsed_buds.png") && ok
     ok = shot_buds(notch.Buds { name: "CMF Buds 2", link: .Connected }, true, true, .Black, "${dir}/buds_loading.png") && ok
     ok = shot_buds(notch.Buds { name: "CMF Buds 2", link: .Connected, silent: true }, true, false, .Black, "${dir}/buds_silent.png") && ok
     let long: Vec<notch.Session> = [
@@ -135,6 +149,7 @@ pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     ok = render_png(pill, "${dir}/pill.png") && ok
     let pill_open = shot_state(mixed, true)
     pill_open.has_notch = false
+    pill_open.settings.look = .Glass
     ok = render_png(pill_open, "${dir}/pill_expanded.png") && ok
 
     let size = expanded_size(shot_state(mixed, true))

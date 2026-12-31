@@ -36,7 +36,7 @@ pub struct UiState {
     /// Paired earbuds, connected or not.
     pub buds: Option<notch.Buds> = .None
     pub buds_open: bool = false
-    /// The earbuds page opened by itself, so it shows only the essentials until the pointer comes.
+    /// The earbuds page opened by itself, so it closes by itself until the pointer comes.
     pub buds_brief: bool = false
     pub now_ms: u64 = 0
     pub notch_w: f32 = 185.0
@@ -144,13 +144,21 @@ priv fn view_list_h(n: u64) -> f32 {
 
 /// The earbuds whose page is showing.
 priv fn view_buds_page(s: notch.UiState) -> Option<notch.Buds> {
-    if s.buds_open && s.buds is .Some(b) && b.link is .Connected { .Some(b.clone()) } else { .None }
+    if s.buds_open && s.buds is .Some(b) { .Some(b.clone()) } else { .None }
 }
 
+/// Whether connecting earbuds take the left ear, which they do only when no agent needs it.
+pub fn shows_buds_ear(s: notch.UiState) -> bool {
+    if s.buds is .Some(b) { b.link is .Connecting && ears(s) is .None } else { false }
+}
+
+priv fn view_has_ears(s: notch.UiState) -> bool { ears(s) is .Some(_) || shows_buds_ear(s) }
+
 priv fn view_open_h(s: notch.UiState) -> f32 {
-    let inner = if view_buds_page(s) is .Some(b) { buds_page_h(b, s.buds_brief) } else if s.settings_open { VIEW_FOOT + 6.0 + VIEW_SETTING * 7.0 + VIEW_CAPTION + 14.0 + 4.0 }
-        else { buds_row_h(s) + view_list_h(view_count(s)) + 4.0 + VIEW_FOOT }
-    view_band(s) + inner + VIEW_MARGIN
+    let inner = if view_buds_page(s) is .Some(b) { buds_page_h(b) + VIEW_MARGIN }
+        else if s.settings_open { VIEW_BAR + VIEW_ORB + VIEW_SPACE + VIEW_TILE + VIEW_SPACE + VIEW_MARGIN }
+        else { view_list_h(view_count(s)) + VIEW_BAR + 4.0 }
+    view_band(s) + inner
 }
 
 priv fn view_rest_w(s: notch.UiState, open_ears: f32) -> f32 {
@@ -160,7 +168,7 @@ priv fn view_rest_w(s: notch.UiState, open_ears: f32) -> f32 {
 
 /// The window that holds the shape at rest.
 pub fn collapsed_size(s: notch.UiState) -> ui.Size {
-    let e: f32 = if ears(s) is .Some(_) { 1.0 } else { 0.0 }
+    let e: f32 = if view_has_ears(s) { 1.0 } else { 0.0 }
     let h = if s.has_notch { s.notch_h } else { VIEW_PILL_H + VIEW_PILL_TOP }
     ui.Size { w: view_rest_w(s, e) + 24.0, h: h + 2.0 }
 }
@@ -170,7 +178,7 @@ pub fn expanded_size(s: notch.UiState) -> ui.Size {
     ui.Size { w: VIEW_W + 2.0 * VIEW_ROOM, h: view_open_h(s) + VIEW_ROOM }
 }
 
-/// The open panel without its shadow room, for the glass behind it.
+/// The open panel without its shadow room, for the glass behind it, whose corner radius is `VIEW_RADIUS`.
 pub fn panel_size(s: notch.UiState) -> ui.Size { ui.Size { w: VIEW_W, h: view_open_h(s) } }
 
 /// Centre of the left ear: points right of the window's middle, and points below its top.
@@ -193,4 +201,32 @@ pub fn next_change_ms(s: notch.UiState) -> u64 {
         else { wait = std.num.min<u64>(wait, 60_000 - age % 60_000) }
     }
     std.num.max<u64>(wait, 50)
+}
+
+/// Whether Core Animation can turn the open list's rings. A list that scrolls would move away under them.
+priv fn view_rings_apart(s: notch.UiState) -> bool { view_count(s) <= VIEW_MAX_ROWS }
+
+/// Where rings turn: for each, points right of the window's middle and points below its top.
+pub fn ring_spots(s: notch.UiState) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if !s.expanded {
+        let on = if ears(s) is .Some(e) { e.status is .Working } else { shows_buds_ear(s) }
+        if on {
+            let (x, y) = ear_spot(s)
+            out.push(x)
+            out.push(y)
+        }
+        return out
+    }
+    if s.settings_open || view_buds_page(s).is_some() || !view_rings_apart(s) { return out }
+    let y = view_band(s) + VIEW_ROW * 0.5 + if s.has_notch { 0.0 } else { VIEW_PILL_TOP }
+    for x in s.snap.sessions {
+        if !s.settings.shows(x.provider) { continue }
+        if x.status is .Working {
+            out.push(VIEW_MARGIN + 10.0 + VIEW_GLYPH * 0.5 - VIEW_W * 0.5)
+            out.push(y)
+        }
+        y += VIEW_ROW + VIEW_GAP
+    }
+    out
 }

@@ -116,69 +116,82 @@ bool notch_mac_logo(uint32_t ix, uint32_t px, uint8_t *out, size_t len) {
     }
 }
 
-// The collapsed spinner. Core Animation turns it in the window server, so this process stays asleep.
-static CALayer *spinner;
-static bool spinner_on;
+// The working rings. Core Animation turns them in the window server, so this process stays asleep.
+enum { RINGS = 8 };
+static CALayer *rings[RINGS];
 
-// Shows or hides a ring `size` points wide, centred `dx` right of the window's middle and `y` below its top.
-void notch_mac_spinner(bool on, bool still, float dx, float y, float size) {
+static CALayer *make_ring(CGFloat size) {
+    CALayer *ring = [CALayer layer];
+    ring.bounds = CGRectMake(0, 0, size, size);
+    ring.zPosition = 1000;
+    ring.opacity = 0;
+    for (int i = 0; i < 2; i++) {
+        CAShapeLayer *arc = [CAShapeLayer layer];
+        CGMutablePathRef p = CGPathCreateMutable();
+        CGPathAddArc(p, NULL, size / 2, size / 2, size / 2 - 1, M_PI_2, M_PI_2 - (i ? 1.7 : 2 * M_PI), true);
+        arc.path = p;
+        CGPathRelease(p);
+        arc.fillColor = NULL;
+        arc.strokeColor = CGColorGetConstantColor(kCGColorWhite);
+        arc.opacity = i ? 0.95 : 0.18;
+        arc.lineWidth = 1.75;
+        arc.lineCap = kCALineCapRound;
+        arc.contentsScale = 2;
+        [ring addSublayer:arc];
+    }
+    return ring;
+}
+
+// Shows one ring `size` points wide per pair in `at`: points right of the window's middle, and below its top.
+void notch_mac_rings(const float *at, size_t len, bool still, float size) {
     @autoreleasepool {
+        size_t n = MIN(len / 2, (size_t)RINGS);
         NSView *root = nil;
         for (NSWindow *w in NSApp.windows) {
             if ([w.title isEqualToString:@"Notch"]) { root = w.contentView; break; }
         }
-        if (!root.layer || (!on && !spinner)) return;
+        if (!root.layer) return;
+        CGSize box = root.bounds.size;
+        bool down = root.isFlipped || root.layer.geometryFlipped;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        if (!spinner) {
-            spinner = [CALayer layer];
-            spinner.bounds = CGRectMake(0, 0, size, size);
-            spinner.zPosition = 1000;
-            spinner.opacity = 0;
-            for (int i = 0; i < 2; i++) {
-                CAShapeLayer *arc = [CAShapeLayer layer];
-                CGMutablePathRef p = CGPathCreateMutable();
-                CGPathAddArc(p, NULL, size / 2, size / 2, size / 2 - 1, M_PI_2, M_PI_2 - (i ? 1.7 : 2 * M_PI), true);
-                arc.path = p;
-                CGPathRelease(p);
-                arc.fillColor = NULL;
-                arc.strokeColor = CGColorGetConstantColor(kCGColorWhite);
-                arc.opacity = i ? 0.95 : 0.18;
-                arc.lineWidth = 1.75;
-                arc.lineCap = kCALineCapRound;
-                arc.contentsScale = 2;
-                [spinner addSublayer:arc];
+        for (size_t i = 0; i < RINGS; i++) {
+            CALayer *ring = rings[i];
+            if (i >= n) {
+                if (ring.opacity > 0) {
+                    ring.opacity = 0;
+                    [ring removeAllAnimations];
+                }
+                continue;
             }
-        }
-        if (spinner.superlayer != root.layer) [root.layer addSublayer:spinner];
-        CGFloat h = root.bounds.size.height;
-        CGPoint at = CGPointMake(root.bounds.size.width / 2 + dx, root.isFlipped || root.layer.geometryFlipped ? y : h - y);
-        if (!CGPointEqualToPoint(spinner.position, at)) spinner.position = at;
-        bool turning = [spinner animationForKey:@"turn"] != nil;
-        if (on && !still && !turning) {
-            CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-            turn.fromValue = @0;
-            turn.toValue = @(-2 * M_PI);
-            turn.duration = 1.4;
-            turn.repeatCount = HUGE_VALF;
-            turn.removedOnCompletion = NO;
-            turn.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
-            [spinner addAnimation:turn forKey:@"turn"];
-        } else if ((!on || still) && turning) {
-            [spinner removeAnimationForKey:@"turn"];
-        }
-        if (on != spinner_on) {
-            spinner_on = on;
-            spinner.opacity = on ? 1 : 0;
-            if (on) {  // After the ears have opened
+            if (!ring) ring = rings[i] = make_ring(size);
+            if (ring.superlayer != root.layer) [root.layer addSublayer:ring];
+            // Kept to tell a ring that moved in the notch from one whose window only grew.
+            NSPoint spot = NSMakePoint(at[2 * i], at[2 * i + 1]), was = [[ring valueForKey:@"spot"] pointValue];
+            CGPoint place = CGPointMake(box.width / 2 + spot.x, down ? spot.y : box.height - spot.y);
+            if (!CGPointEqualToPoint(ring.position, place)) ring.position = place;
+            if (ring.opacity == 0 || hypot(spot.x - was.x, spot.y - was.y) > 1) {
+                [ring setValue:[NSValue valueWithPoint:spot] forKey:@"spot"];
+                ring.opacity = 1;
                 CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
                 fade.fromValue = @0;
                 fade.duration = 0.2;
-                fade.beginTime = CACurrentMediaTime() + 0.25;
+                fade.beginTime = CACurrentMediaTime() + 0.25;  // After the shape has opened
                 fade.fillMode = kCAFillModeBackwards;
-                [spinner addAnimation:fade forKey:@"fade"];
-            } else {
-                [spinner removeAnimationForKey:@"fade"];
+                [ring addAnimation:fade forKey:@"fade"];
+            }
+            bool turning = [ring animationForKey:@"turn"] != nil;
+            if (!still && !turning) {
+                CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+                turn.fromValue = @0;
+                turn.toValue = @(-2 * M_PI);
+                turn.duration = 1.4;
+                turn.repeatCount = HUGE_VALF;
+                turn.removedOnCompletion = NO;
+                turn.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+                [ring addAnimation:turn forKey:@"turn"];
+            } else if (still && turning) {
+                [ring removeAnimationForKey:@"turn"];
             }
         }
         [CATransaction commit];

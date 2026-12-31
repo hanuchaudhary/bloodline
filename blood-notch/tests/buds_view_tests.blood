@@ -31,79 +31,119 @@ priv fn bv_wish(mut w: ui.Scene<notch.Msg>, mut a: VtApp, id: ui.Id) -> Option<n
     .None
 }
 
+priv fn bv_tile(ix: u64, name: str) -> ui.Id { bv_page().child("tiles").index(ix).child(name) }
+priv fn bv_end() -> ui.Id { bv_page().child("head").child("bar").child("end") }
+
 test "the page's controls ask for what they say" {
     let a = bv_app(bv_buds(), true)
     let w = bv_ready(mut a)
     let noise = bv_page().child("noise")
-    let modes = noise.child("mode_row").child("mode").child("items")
-    assert bv_wish(mut w, mut a, modes.child("Off")) == .Some(.Noise(.Off))
-    assert bv_wish(mut w, mut a, modes.child("Transparency")) == .Some(.Noise(.Transparency))
-    assert bv_wish(mut w, mut a, modes.child("Noise cancelling")) == .Some(.Noise(.Mid))
-    assert bv_wish(mut w, mut a, noise.child("strength_row").child("strength").child("items").child("Adaptive")) == .Some(.Noise(.Adaptive))
-    let sound = bv_page().child("sound")
-    assert bv_wish(mut w, mut a, sound.child("preset_row").child("preset").child("items").child("Vocals")) == .Some(.Preset(.Vocals))
-    assert bv_wish(mut w, mut a, sound.child("bass").child("row")) == .Some(.Bass(BudsBass { on: false, level: 3 }))
-    assert bv_wish(mut w, mut a, sound.child("level").child("levels").child("items").child("5")) == .Some(.Bass(BudsBass { on: true, level: 5 }))
-    let more = bv_page().child("more")
-    assert bv_wish(mut w, mut a, more.child("low_lag").child("row")) == .Some(.LowLag(true))
-    assert bv_wish(mut w, mut a, more.child("in_ear").child("row")) == .Some(.InEar(false))
-    assert bv_wish(mut w, mut a, bv_page().child("leave").child("disconnect")) == .Some(.Disconnect)
+    assert bv_wish(mut w, mut a, noise.child("Off")) == .Some(.Noise(.Off))
+    assert bv_wish(mut w, mut a, noise.child("Transparency")) == .Some(.Noise(.Transparency))
+    assert bv_wish(mut w, mut a, noise.child("Adaptive")) == .Some(.Noise(.Adaptive))
+    assert bv_wish(mut w, mut a, noise.child("Noise cancelling")) == .Some(.Noise(.Mid))
+    assert bv_wish(mut w, mut a, bv_page().child("strength").child("items").child("Low")) == .Some(.Noise(.Low))
+    assert bv_wish(mut w, mut a, bv_tile(0, "Sound")) == .Some(.Preset(.Vocals))
+    assert bv_wish(mut w, mut a, bv_tile(0, "Bass")) == .Some(.Bass(BudsBass { on: false, level: 3 }))
+    assert bv_wish(mut w, mut a, bv_tile(1, "Low lag")) == .Some(.LowLag(true))
+    assert bv_wish(mut w, mut a, bv_tile(1, "In-ear")) == .Some(.InEar(false))
+    assert bv_wish(mut w, mut a, bv_end().child("power")) == .Some(.Disconnect)
+}
+
+test "clicking a bar sets the bass level without switching the bass off" {
+    let a = bv_app(bv_buds(), true)
+    let w = bv_ready(mut a)
+    let .Some(r) = w.rect_of(bv_tile(0, "Bass").child("bars").child("5")) else { assert false; return }
+    a.log.clear()
+    let (x, y) = (r.x + r.w * 0.5, r.y + 2.0)
+    w.input_with(mut a, .Down { x, y }, vt_draw, vt_on)
+    w.input_with(mut a, .Up { x, y }, vt_draw, vt_on)
+    let wishes: Vec<notch.BudsCommand> = []
+    for m in a.log { if m is .BudsDo(c) { wishes.push(c) } }
+    assert wishes.len() == 1 && wishes[0] == .Bass(BudsBass { on: true, level: 5 })
+}
+
+test "presets go round" {
+    let p = notch.BudsPreset.Dirac
+    for _i in 0..7u64 { p = buds_next_preset(p) }
+    assert p is .Dirac && buds_next_preset(.Custom) is .Dirac
 }
 
 test "controls with unknown values are hidden" {
     let b = notch.Buds { noise: .Some(.Off), bass: .None, preset: .None, low_lag: .None, ..bv_buds() }
     let a = bv_app(b, true)
     let w = bv_ready(mut a)
-    assert w.rect_of(bv_page().child("noise").child("mode_row")) is .Some(_)
-    assert w.rect_of(bv_page().child("noise").child("strength_row")) is .None
-    assert w.rect_of(bv_page().child("sound")) is .None
-    assert w.rect_of(bv_page().child("more").child("low_lag")) is .None
-    assert w.rect_of(bv_page().child("more").child("in_ear")) is .Some(_)
+    assert w.rect_of(bv_page().child("noise").child("Off")) is .Some(_)
+    assert w.rect_of(bv_page().child("strength")) is .None
+    let .Some(r) = w.rect_of(bv_tile(0, "In-ear")) else { assert false; return }
+    // On its own, a tile takes the whole width.
+    assert r.w == VIEW_W - 2.0 * VIEW_MARGIN
+    assert w.rect_of(bv_tile(0, "Sound")) is .None && w.rect_of(bv_tile(0, "Low lag")) is .None
     let silent = bv_app(notch.Buds { name: "Demo Buds", link: .Connected, silent: true }, true)
     let s = bv_ready(mut silent)
     assert s.rect_of(bv_page().child("note").child("two")) is .Some(_)
     assert s.rect_of(bv_page().child("battery")) is .None && s.rect_of(bv_page().child("noise")) is .None
 }
 
-test "every page is exactly as tall as the window allows" {
-    let quiet = notch.Buds { name: "Demo Buds", link: .Connected }
-    let plain = notch.Buds { noise: .Some(.Off), bass: .Some(BudsBass { on: false, level: 1 }), ..bv_buds() }
-    for b in [bv_buds(), plain, quiet] {
-        for brief in [false, true] {
-            let a = bv_app(b, true)
-            a.ui.buds_brief = brief
-            let w = bv_ready(mut a)
-            let .Some(r) = w.rect_of(bv_page()) else { assert false; return }
-            let gap = panel_size(a.ui).h - (r.y + r.h)
-            assert gap > VIEW_MARGIN - 0.5 && gap < VIEW_MARGIN + 0.5
-            assert (w.rect_of(bv_page().child("leave")) is .None) == brief
-            assert !w.wants_frame()
-        }
+test "strengths show only for a fixed strength" {
+    for (noise, shown) in [(notch.BudsNoise.Off, false), (.Transparency, false), (.Adaptive, false), (.Low, true), (.High, true)] {
+        let a = bv_app(notch.Buds { noise: .Some(noise), ..bv_buds() }, true)
+        let w = bv_ready(mut a)
+        assert (w.rect_of(bv_page().child("strength")) is .Some(_)) == shown
     }
 }
 
-test "the row connects earbuds that are away and opens the page of connected ones" {
-    let a = bv_app(notch.Buds { name: "Demo Buds" }, false)
-    let w = bv_ready(mut a)
-    let row = vt_panel().child("agents").child("earbuds")
-    assert bv_wish(mut w, mut a, row.child("connect")) == .Some(.Connect)
-    a.ui.buds = .Some(bv_buds())
-    let sh = ui.FakeShell {}
-    w.invalidate()
-    vt_run(mut w, mut a, mut sh, 4000, 1000)
-    assert w.rect_of(row.child("connect")) is .None
-    a.log.clear()
-    w.input_with(mut a, .Activate { id: row }, vt_draw, vt_on)
-    assert a.log.len() == 1 && a.log[0] is .ShowBuds(true)
-    assert buds_state_text(bv_buds()) == "Connected, 79%"
+test "every earbuds page is exactly as tall as the window allows" {
+    let quiet = notch.Buds { name: "Demo Buds", link: .Connected }
+    let plain = notch.Buds { noise: .Some(.Off), bass: .Some(BudsBass { on: false, level: 1 }), ..bv_buds() }
+    let three = notch.Buds { left: .None, right: .None, in_ear: .None, ..bv_buds() }
+    let bare = notch.Buds { noise: .None, preset: .None, bass: .None, low_lag: .None, in_ear: .None, ..bv_buds() }
+    for b in [bv_buds(), plain, three, bare, quiet, notch.Buds { name: "Demo Buds" }] {
+        let a = bv_app(b, true)
+        let w = bv_ready(mut a)
+        let .Some(r) = w.rect_of(bv_page()) else { assert false; return }
+        assert (panel_size(a.ui).h - (r.y + r.h) - VIEW_MARGIN).abs() < 0.5
+        assert !w.wants_frame()
+    }
 }
 
-test "without paired earbuds the list has no row and no extra height" {
-    let a = vt_app([vt_session("one", .Working, 5000)], true)
+test "the chip connects earbuds that are away and opens the page of connected ones" {
+    let chip = vt_panel().child("agents").child("foot").child("earbuds")
+    for link in [notch.BudsLink.Away, .Failed] {
+        let a = bv_app(notch.Buds { name: "Demo Buds", link }, false)
+        let w = bv_ready(mut a)
+        assert bv_wish(mut w, mut a, chip) == .Some(.Connect)
+    }
+    let busy = bv_app(notch.Buds { name: "Demo Buds", link: .Connecting }, false)
+    let b = bv_ready(mut busy)
+    assert bv_wish(mut b, mut busy, chip) is .None
+    let a = bv_app(bv_buds(), false)
+    let w = bv_ready(mut a)
+    a.log.clear()
+    w.input_with(mut a, .Activate { id: chip }, vt_draw, vt_on)
+    assert a.log.len() == 1 && a.log[0] is .ShowBuds(true)
+}
+
+test "earbuds add no height to the list, and their chip replaces the summary" {
+    let a = vt_app([vt_session("one", .Idle, 5000)], true)
     let h = panel_size(a.ui).h
+    let foot = vt_panel().child("agents").child("foot")
+    let w = bv_ready(mut a)
+    assert w.rect_of(foot.child("text")) is .Some(_) && w.rect_of(foot.child("earbuds")) is .None
     a.ui.buds = .Some(notch.Buds { name: "Demo Buds" })
-    assert panel_size(a.ui).h == h + VIEW_ROW + VIEW_GAP
-    // The page belongs to connected earbuds only.
-    a.ui.buds_open = true
-    assert panel_size(a.ui).h == h + VIEW_ROW + VIEW_GAP
+    assert panel_size(a.ui).h == h
+    let x = bv_ready(mut a)
+    assert x.rect_of(foot.child("text")) is .None && x.rect_of(foot.child("earbuds")) is .Some(_)
+}
+
+test "connecting earbuds take the left ear only when no agent needs it" {
+    let a = vt_app([], false)
+    let bare = collapsed_size(a.ui).w
+    a.ui.buds = .Some(notch.Buds { name: "Demo Buds", link: .Connecting })
+    assert shows_buds_ear(a.ui) && collapsed_size(a.ui).w == bare + 2.0 * VIEW_EAR
+    a.ui.snap.sessions.push(vt_session("one", .Working, 5000))
+    assert !shows_buds_ear(a.ui)
+    a.ui.snap.sessions.clear()
+    a.ui.buds = .Some(notch.Buds { name: "Demo Buds" })
+    assert !shows_buds_ear(a.ui) && collapsed_size(a.ui).w == bare
 }
