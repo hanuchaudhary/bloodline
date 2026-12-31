@@ -1,0 +1,87 @@
+namespace notch
+
+const OPENCODE_TEST_SCHEMA: str = """
+    pragma journal_mode=wal;
+    create table session(id text, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer);
+    create table message(id text, session_id text, time_created integer, time_updated integer, data text);
+    create table part(id text, message_id text, session_id text, time_created integer, time_updated integer, data text);
+    create table session_v2(id text, parent_id text, directory text, title text, time_created integer, time_updated integer, time_archived integer, time_suspended integer, time_idle integer, idle_outcome text);
+    create table session_message(id text, session_id text, type text, seq integer, time_created integer, time_updated integer, data text);
+    """
+
+const OPENCODE_TEST_V2: str = """
+    insert into session_v2 values('done', null, '/w/demo', 'Done one', 1, 100, null, null, 110, 'succeeded');
+    insert into session_v2 values('fail', null, '/w/demo', 'Bad one', 1, 90, null, null, 95, 'failed');
+    insert into session_v2 values('idle', null, '/w/demo', null, 1, 80, null, null, null, null);
+    insert into session_v2 values('work', null, '/w/demo', 'Busy one', 1, 70, null, 65, null, null);
+    insert into session_message values('m1', 'work', 'assistant', 1, 66, 67, '{"content":[{"type":"tool","name":"shell","time":{"created":67},"state":{"status":"running","input":{"command":"npm test"}}}],"time":{"created":66}}');
+    insert into session_v2 values('ask', null, '/w/demo', 'Asking', 1, 60, null, 55, null, null);
+    insert into session_message values('m2', 'ask', 'assistant', 1, 56, 57, '{"content":[{"type":"tool","name":"question","time":{"created":57},"state":{"status":"running","input":{"questions":[]}}}],"time":{"created":56}}');
+    insert into session_v2 values('child', 'work', '/w/demo', 'Child', 1, 70, null, 65, null, null);
+    insert into session_v2 values('old', null, '/w/demo', 'Archived', 1, 70, 71, null, null, null);
+    """
+
+const OPENCODE_TEST_V1: str = """
+    insert into session values('done', null, '/w/demo', 'Same id', 1, 100, null);
+    insert into session values('v1-work', null, '/w/demo', 'V1 busy', 1, 50, null);
+    insert into message values('a', 'v1-work', 40, 41, '{"role":"assistant","time":{"created":40}}');
+    insert into part values('p', 'a', 'v1-work', 42, 42, '{"type":"tool","tool":"read","state":{"status":"running","input":{"filePath":"/w/demo/a.ts"}}}');
+    insert into session values('v1-done', null, '/w/demo', 'New session - 2026', 1, 49, null);
+    insert into message values('b', 'v1-done', 40, 45, '{"role":"assistant","finish":"stop","time":{"created":40,"completed":45}}');
+    insert into session values('v1-fail', null, '/w/demo', 'V1 bad', 1, 48, null);
+    insert into message values('c', 'v1-fail', 40, 45, '{"role":"assistant","error":{"name":"APIError"},"time":{"created":40,"completed":45}}');
+    """
+
+priv fn opencode_test_sql(db: str, sql: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("/usr/bin/sqlite3")
+    cmd.args = [db.clone(), sql.clone()]
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn opencode_pick(v: [notch.Session], id: str) -> notch.Session {
+    for s in v { if s.id == id { return s.clone() } }
+    Session { provider: .Gemini, id: "missing", title: "", project: "", cwd: "", status: .Idle, activity: "", since_ms: 0, updated_ms: 0, pid: 0 }
+}
+
+test "opencode states from both database layouts" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("opencode")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let dir = std.path.join(home, ".local/share/opencode")
+        std.sys.Fs.make_dir_all(dir)?
+        let db = std.path.join(dir, "opencode.db")
+        opencode_test_sql(db, "$OPENCODE_TEST_SCHEMA$OPENCODE_TEST_V2$OPENCODE_TEST_V1")?
+        let cache = OpencodeCache.new()
+        opencode_refresh(home, 1000, mut cache)
+        let v = cache.sessions.clone()
+        assert v.len() == 8
+        let s = opencode_pick(v, "done")
+        assert s.status == .Done && s.title == "Done one" && s.since_ms == 110
+        assert opencode_pick(v, "fail").status == .Failed
+        s = opencode_pick(v, "idle")
+        assert s.status == .Idle && s.title == "demo"
+        s = opencode_pick(v, "work")
+        assert s.status == .Working && s.activity == "Running npm test" && s.since_ms == 65
+        s = opencode_pick(v, "ask")
+        assert s.status == .NeedsYou && s.since_ms == 57
+        s = opencode_pick(v, "v1-work")
+        assert s.status == .Working && s.activity == "Reading a.ts"
+        s = opencode_pick(v, "v1-done")
+        assert s.status == .Done && s.title == "demo" && s.since_ms == 45
+        assert opencode_pick(v, "v1-fail").status == .Failed
+
+        opencode_test_sql(db, "update session_v2 set time_suspended = null, time_idle = 200, idle_outcome = 'interrupted' where id = 'work'")?
+        opencode_refresh(home, 1000, mut cache)
+        assert opencode_pick(cache.sessions, "work").status == .Done
+    }
+}
+
+test "opencode shows nothing without a running process" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let out: Vec<notch.Session> = []
+        opencode_scan("/nonexistent", 1000, [], mut OpencodeCache.new(), mut out)
+        opencode_scan("/nonexistent", 1000, [Proc { pid: 1, ppid: 0, tty: "", command: "opencode" }], mut OpencodeCache.new(), mut out)
+        assert out.is_empty()
+    }
+}

@@ -1,0 +1,124 @@
+namespace notch
+
+priv fn row(pid: u32, ppid: u32, tty: str, command: str) -> Proc {
+    Proc { pid, ppid, tty: tty.clone(), command: command.clone() }
+}
+
+test "jump finds the iTerm2 session through its server process" {
+    let procs: Vec<Proc> = [
+        row(10, 1, "", "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+        row(11, 10, "", "/Users/x/Library/Application Support/iTerm2/iTermServer-3.7.10")
+        row(12, 11, "ttys003", "/usr/bin/login")
+        row(13, 12, "ttys003", "-zsh")
+        row(14, 13, "ttys003", "claude")
+    ]
+    let want = JumpTarget { kind: .ITerm, app: "/Applications/iTerm.app", tty: "ttys003" }
+    assert jump_plan(14, procs) == JumpPlan { targets: [want] }
+}
+
+test "jump picks a tab in Terminal and only the app elsewhere" {
+    let procs: Vec<Proc> = [
+        row(10, 1, "", "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal")
+        row(11, 10, "ttys001", "codex")
+        row(20, 1, "", "/Applications/Visual Studio Code.app/Contents/MacOS/Electron")
+        row(21, 20, "", "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)")
+        row(22, 21, "ttys002", "/bin/zsh")
+        row(23, 22, "ttys002", "gemini")
+    ]
+    assert jump_plan(11, procs).targets[0].kind is .Terminal
+    let code = JumpTarget { kind: .App, app: "/Applications/Visual Studio Code.app", tty: "ttys002" }
+    assert jump_plan(23, procs) == JumpPlan { targets: [code] }
+}
+
+test "jump looks up tmux clients for a pane" {
+    let procs: Vec<Proc> = [
+        row(10, 1, "", "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+        row(12, 10, "ttys003", "-zsh")
+        row(13, 12, "ttys003", "tmux")
+        row(20, 1, "", "/opt/homebrew/bin/tmux")
+        row(21, 20, "ttys009", "-zsh")
+        row(22, 21, "ttys009", "claude")
+    ]
+    let client = JumpTarget { kind: .ITerm, app: "/Applications/iTerm.app", tty: "ttys003" }
+    assert jump_plan(22, procs) == JumpPlan { targets: [client], pane: "ttys009" }
+    assert jump_plan(22, procs[3..]) == JumpPlan {}
+}
+
+test "jump goes nowhere without an owner" {
+    let procs: Vec<Proc> = [
+        row(5, 1, "", "/Users/x/Library/Claude/claude.app/Contents/MacOS/claude")
+        row(6, 7, "ttys001", "a")
+        row(7, 6, "ttys001", "b")
+    ]
+    for pid in [0u32, 1, 5, 6, 99] { assert jump_plan(pid, procs) == JumpPlan {} }
+}
+
+test "jump refuses a tty that is not plain" {
+    for bad in ["", "ttys", "ttys1\" & x", "ttys00a", "console", "ttys12345678901"] {
+        assert jump_tty(bad) == ""
+    }
+    assert jump_tty("ttys012") == "ttys012"
+}
+
+// Runs the real jump script with stand-ins for osascript, open and tmux, and returns what they
+// were asked to do.
+priv fn dry_jump(plan: JumpPlan, osascript: str, tmux: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let t = std.r#test.TempDir.with_prefix("notch-jump")?
+    defer std.r#test.TempDir.close_quiet(move t)
+    let dir = t.path().clone()
+    let log = std.path.join(dir, "log")
+    let done = std.path.join(dir, "done")
+    let bodies: Vec<(str, str)> = [
+        ("osascript", "echo \"osascript $$3\" >> $log; $osascript")
+        ("open", "echo \"open $$2\" >> $log")
+        ("tmux", "echo \"tmux $$1\" >> $log; $tmux")
+    ]
+    for b in bodies {
+        let path = std.path.join(dir, b.0)
+        std.sys.write_text(path, "#!/bin/sh\n${b.1}\n")?
+        let chmod = std.sys.command("/bin/chmod")
+        for a in ["+x", path] { std.sys.arg(mut chmod, a) }
+        let _ = std.sys.Process.run_status(chmod)?
+    }
+    let cmd = jump_command(plan)
+    let script = cmd.args[1].replace("/usr/bin/", "$dir/").replace("PATH=$$PATH:", "PATH=$dir:/usr/bin:/bin:")
+    cmd.args[1] = script.replace("run \"$$@\" >", "{ run \"$$@\"; : > $done; } >")
+    jump_run(cmd)?
+    for _ in 0..500 {
+        if std.sys.Fs.exists(done)? { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    assert std.sys.Fs.exists(done)?
+    if std.sys.Fs.exists(log)? { std.sys.Fs.read_text(log)? } else { "" }
+}
+
+test "jump script falls back to open when Automation is refused" {
+    provide { std.sys.Host } {
+        let plan = JumpPlan { targets: [JumpTarget { kind: .ITerm, app: "/Applications/A b.app", tty: "ttys003" }] }
+        assert dry_jump(plan, "exit 0", "")? == "osascript /dev/ttys003\n"
+        assert dry_jump(plan, "exit 1", "")? == "osascript /dev/ttys003\nopen /Applications/A b.app\n"
+    }
+}
+
+test "jump script follows the tmux client that shows the pane" {
+    provide { std.sys.Host } {
+        let one = JumpTarget { kind: .Terminal, app: "/A.app", tty: "ttys001" }
+        let two = JumpTarget { kind: .App, app: "/B.app", tty: "ttys002" }
+        let plan = JumpPlan { targets: [one.clone(), two], pane: "ttys009" }
+        let answer = "case $$1 in list-panes) echo '/dev/ttys009 %4 $$1';; list-clients) echo /dev/ttys002;; esac"
+        assert dry_jump(plan, "exit 0", answer)? == "tmux list-panes\ntmux list-clients\ntmux select-window\ntmux select-pane\nopen /B.app\n"
+        assert dry_jump(plan, "exit 0", "exit 1")? == "tmux list-panes\n"
+        let single = JumpPlan { targets: [one], pane: "ttys009" }
+        assert dry_jump(single, "exit 0", "exit 1")? == "tmux list-panes\nosascript /dev/ttys001\n"
+    }
+}
+
+test "jump script for Terminal compiles" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("notch-osa")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cmd = std.sys.command("/usr/bin/osacompile")
+        for a in ["-e", JUMP_TERMINAL, "-o", std.path.join(t.path(), "a.scpt")] { std.sys.arg(mut cmd, a) }
+        assert std.sys.Process.run_status(cmd)?.status is .Code(0)
+    }
+}

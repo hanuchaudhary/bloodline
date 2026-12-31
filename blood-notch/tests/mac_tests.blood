@@ -1,0 +1,13 @@
+namespace notch
+
+test "the chosen display is sane" {
+    provide { MacSys } {
+        if main_display() is .Some(d) {
+            assert d.w > 0.0 && d.h > 0.0
+            assert d.has_notch == (d.notch_w > 0.0 && d.notch_h > 0.0)
+            assert d.notch_w < d.w
+        }
+        let _ = mouse_location()
+        let _ = reduce_motion()
+    }
+}

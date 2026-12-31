@@ -1,0 +1,38 @@
+namespace notch
+
+priv fn linetail_t_next(mut t: notch.LineTail) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let got = notch.linetail_read("/f", mut t)?
+    got.bytes.to_str()?
+}
+
+test "only complete new lines are returned, and a cut file starts over" {
+    provide { std.sys.MemFs } {
+        let t = notch.LineTail {}
+        std.sys.write_text("/f", "a\nb")?
+        assert linetail_t_next(mut t)? == "a\n"
+        assert linetail_t_next(mut t)? == ""
+        let fd = std.sys.Fs.open("/f", .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("c\nd\n"))?
+        assert linetail_t_next(mut t)? == "bc\nd\n"
+        std.sys.write_text("/f", "x\n")?
+        let got = notch.linetail_read("/f", mut t)?
+        assert got.reset
+        assert got.bytes.to_str()? == "x\n"
+    }
+}
+
+test "a large file starts near its end on a line boundary" {
+    provide { std.sys.MemFs } {
+        let text = ""
+        for _ in 0..40_000 { text.push("0123456789012345678901234567890123456789\n") }
+        text.push("last\n")
+        std.sys.write_text("/f", text)?
+        let t = notch.LineTail {}
+        let got = linetail_t_next(mut t)?
+        assert t.clipped
+        assert got.len() <= 1_048_576
+        assert got.starts_with("0123")
+        assert got.ends_with("\nlast\n")
+    }
+}

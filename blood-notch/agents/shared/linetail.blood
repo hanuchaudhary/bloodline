@@ -1,0 +1,77 @@
+/// Incremental reading of append-only JSONL files.
+namespace notch
+
+const LINETAIL_START_BYTES: u64 = 1_048_576
+const LINETAIL_STEP_BYTES: u64 = 4_194_304
+
+/// Read position in one growing file.
+@derive(Copy)
+pub struct LineTail {
+    offset: u64 = 0
+    /// File length at the last read.
+    len: u64 = 0
+    inode: u64 = 0
+    started: bool = false
+    /// Drop bytes up to the next newline: the position is in the middle of a line.
+    skipping: bool = false
+    /// Unix milliseconds of the last write.
+    pub modified_ms: u64 = 0
+    /// Whether the first read began after the start of the file.
+    pub clipped: bool = false
+}
+
+/// What one read found.
+pub struct LineRead {
+    /// The file was replaced or cut, so earlier state is stale.
+    pub reset: bool = false
+    /// Complete lines, newline terminated.
+    pub bytes: std.bytes.Bytes
+}
+
+/// Reads the complete lines added since the last call: at most 4 MB, starting 1 MB before the end.
+pub fn linetail_read(path: str, mut tail: notch.LineTail) -> notch.LineRead needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let st = std.sys.Fs.stat(path)?
+    let reset = tail.started && (st.inode != tail.inode || st.len < tail.offset)
+    if reset { tail = notch.LineTail {} }
+    tail.modified_ms = notch.linetail_ms(st.modified)
+    if tail.started && st.len == tail.len { return notch.LineRead { reset, bytes: out } }
+    if !tail.started && st.len > LINETAIL_START_BYTES {
+        tail.offset = st.len - LINETAIL_START_BYTES
+        tail.skipping = true
+        tail.clipped = true
+    }
+    tail.inode = st.inode
+    tail.started = true
+    let want = std.num.min(st.len - tail.offset, LINETAIL_STEP_BYTES)
+    let fd = std.sys.Fs.open(path, .Read)?
+    let got = (try std.sys.Fs.read_at(fd, tail.offset, want, mut out)).ok() ?? 0
+    std.sys.Fs.close_quiet(move fd)
+    tail.len = tail.offset + got
+    let from: u64 = 0
+    if tail.skipping {
+        while from < got && out.byte(from) != '\n' { from += 1 }
+        if from == got {
+            tail.offset += got
+            return notch.LineRead { reset, bytes: std.bytes.Bytes.new() }
+        }
+        from += 1
+        tail.skipping = false
+    }
+    let end = got
+    while end > from && out.byte(end - 1) != '\n' { end -= 1 }
+    if end == from && got == LINETAIL_STEP_BYTES {
+        tail.offset += got
+        tail.skipping = true
+        return notch.LineRead { reset, bytes: std.bytes.Bytes.new() }
+    }
+    tail.offset += end
+    let lines = std.bytes.Bytes.new()
+    lines.push_bytes(out.view_of()[from..end])
+    notch.LineRead { reset, bytes: lines }
+}
+
+/// Unix milliseconds of a file time, `0` before 1970.
+pub fn linetail_ms(t: std.time.Timestamp) -> u64 {
+    if t.ns <= 0 { 0 } else { (t.ns / 1_000_000).to_u64() }
+}

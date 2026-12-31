@@ -1,0 +1,124 @@
+/// Renders the notch to PNG files without a window, for design review.
+namespace notch
+
+priv struct Shot { ui: notch.UiState, w: f32, h: f32 }
+
+/// The real drawing over a mid-grey desktop, with a stand-in for the camera housing.
+priv fn shot_draw(s: Shot, mut v: ui.View<notch.Msg>) {
+    v.stack("desk", ui.Box { h: .Fill }) { mut v =>
+        let desk = v.style(ui.Style { gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(118u8, 118u8, 118u8, 1.0), to: ui.Color.srgb(142u8, 142u8, 142u8, 1.0), vertical: true
+        }) })
+        v.rect("paper", ui.Box { h: .Fill, style: desk })
+        v.col("notch", ui.Box { h: .Fill }) { mut v => draw_notch(s.ui, mut v) }
+        if s.ui.has_notch {
+            let st = v.style(ui.Style { bg: .Some(ui.Color.srgb(26u8, 26u8, 28u8, 1.0)), radii: .Some(ui.CornerRadii { bl: 9.0, br: 9.0 }) })
+            v.row("housing", ui.Box { h: .Fixed(s.ui.notch_h), justify: .Center }) { mut v =>
+                v.rect("camera", ui.Box { w: .Fixed(s.ui.notch_w), h: .Fill, style: st })
+            }
+        }
+    }
+}
+
+priv fn shot_on(mut _s: Shot, move _m: notch.Msg, move cmds: ui.Cmds<notch.Msg>) -> ui.Cmds<notch.Msg> { move cmds }
+
+/// Draws `from` at rest, switches to `to`, and writes one PNG at each time in `at_ms`.
+priv fn shot_series(move from: Shot, move to: Shot, at_ms: [u64], paths: [str]) -> bool needs { ui.WindowHost, notch.MacSys } {
+    let sh = ui.Window.open(from.w, from.h, "Notch", .Dark, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return false }
+    let w = ui.Scene.open<notch.Msg>(512, from.w, from.h)
+    let text = sh.host_text()
+    let ids: [ui.ImageId; 5] = [ui.ImageId.none(); 5]
+    load_logos(mut sh, mut ids)
+    from.ui.logos = .Some(ids)
+    to.ui.logos = .Some(ids)
+    let start: u64 = 1_000_000_000
+    for i in 0..4u64 {
+        w.input_with(mut from, .Tick { now_ns: start + i * 1_000_000_000 }, shot_draw, shot_on)
+        let k = w.step_host_text_with(from, mut sh, text, shot_draw)
+        let _ = sh.present_offscreen(mut w, k, w.wants_frame())
+    }
+    w.invalidate()
+    let ok = true
+    let done: u64 = 0
+    let t: u64 = 0
+    while done < at_ms.len() {
+        w.input_with(mut to, .Tick { now_ns: start + 3_000_000_000 + t * 1_000_000 }, shot_draw, shot_on)
+        if t == 0 { w.invalidate() }
+        let k = w.step_host_text_with(to, mut sh, text, shot_draw)
+        let _ = sh.present_offscreen(mut w, k, w.wants_frame())
+        if t >= at_ms[done] {
+            ok = sh.screenshot(paths[done]) && ok
+            done += 1
+        }
+        t += 5
+    }
+    sh.close()
+    ok
+}
+
+priv fn shot_state(sessions: Vec<notch.Session>, expanded: bool) -> notch.UiState {
+    notch.UiState { snap: notch.Snapshot { sessions: sessions.clone() }, expanded, now_ms: SHOT_NOW }
+}
+
+/// Draws `s` at rest through the native renderer and writes it to `path`.
+pub fn render_png(s: notch.UiState, path: str) -> bool needs { ui.WindowHost, notch.MacSys } {
+    let size = if s.expanded { expanded_size(s) } else { ui.Size { w: 360.0, h: 64.0 } }
+    let a = Shot { ui: s.clone(), w: size.w, h: size.h }
+    let b = Shot { ui: s.clone(), w: size.w, h: size.h }
+    shot_series(move a, move b, [900], [path.clone()])
+}
+
+priv fn shot_session(p: notch.Provider, id: str, title: str, status: notch.Status, activity: str, ago_s: u64) -> notch.Session {
+    notch.Session {
+        provider: p, id: id.clone(), title: title.clone(), project: "demo", cwd: "/x/demo", status
+        activity: activity.clone(), since_ms: SHOT_NOW - ago_s * 1000, updated_ms: SHOT_NOW, pid: 1
+    }
+}
+
+priv const SHOT_NOW: u64 = 1_800_000_000_000
+
+/// Writes the review set into `dir`, which must exist.
+pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
+    let work = shot_session(.Claude, "a", "Add dark mode to settings", .Working, "Running tests", 252)
+    let need = shot_session(.Codex, "b", "Fix login redirect", .NeedsYou, "Approve: npm install", 38)
+    let done = shot_session(.Gemini, "c", "Write release notes", .Done, "", 720)
+    let fail = shot_session(.OpenCode, "d", "Migrate database schema", .Failed, "Rate limit reached", 4350)
+    let idle = shot_session(.Copilot, "e", "notch", .Idle, "", 9000)
+    let mixed: Vec<notch.Session> = [need.clone(), fail.clone(), work.clone(), done.clone()]
+    let ok = render_png(shot_state([work.clone()], false), "${dir}/collapsed_working.png")
+    ok = render_png(shot_state([need.clone(), work.clone()], false), "${dir}/collapsed_needs_you.png") && ok
+    ok = render_png(shot_state([], false), "${dir}/collapsed_none.png") && ok
+    ok = render_png(shot_state(mixed, true), "${dir}/expanded_black.png") && ok
+    let glass = shot_state(mixed, true)
+    glass.settings.look = .Glass
+    ok = render_png(glass, "${dir}/expanded_glass.png") && ok
+    let options = shot_state(mixed, true)
+    options.settings_open = true
+    options.settings.gemini = false
+    ok = render_png(options, "${dir}/settings.png") && ok
+    ok = render_png(shot_state([], true), "${dir}/empty.png") && ok
+    let long: Vec<notch.Session> = [
+        shot_session(.Claude, "f", "Investigate why the nightly integration build fails on arm64 runners", .Working, "Editing packages/server/src/middleware/authentication/session_store.ts", 86000)
+        shot_session(.Codex, "g", "Überprüfung der Zahlungsabwicklung für internationale Kundinnen", .NeedsYou, "", 61)
+        idle, work.clone(), done.clone(), fail.clone(), need.clone()
+    ]
+    ok = render_png(shot_state(long, true), "${dir}/long_titles.png") && ok
+    let pill = shot_state([work.clone()], false)
+    pill.has_notch = false
+    ok = render_png(pill, "${dir}/pill.png") && ok
+    let pill_open = shot_state(mixed, true)
+    pill_open.has_notch = false
+    ok = render_png(pill_open, "${dir}/pill_expanded.png") && ok
+
+    let size = expanded_size(shot_state(mixed, true))
+    let paths: Vec<str> = []
+    for i in 0..6u64 { paths.push("${dir}/open_${i}.png") }
+    let a = Shot { ui: shot_state(mixed, false), w: size.w, h: size.h }
+    let b = Shot { ui: shot_state(mixed, true), w: size.w, h: size.h }
+    ok = shot_series(move a, move b, [0, 70, 140, 210, 280, 350], paths) && ok
+    for i in 0..6u64 { paths[i] = "${dir}/close_${i}.png" }
+    let c = Shot { ui: shot_state(mixed, true), w: size.w, h: size.h }
+    let d = Shot { ui: shot_state(mixed, false), w: size.w, h: size.h }
+    shot_series(move c, move d, [0, 50, 100, 150, 250, 400], paths) && ok
+}

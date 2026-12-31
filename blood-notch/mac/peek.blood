@@ -1,0 +1,43 @@
+/// Read-only looks at other programs: their SQLite files, open files and working directories.
+namespace notch
+
+/// Implemented in `notch_ro.c`, which keeps no state between calls, so any thread may use it; every call returns the bytes written to `out`, negative on failure.
+pub shareable extern service PeekSys {
+    fn query(path: [u8], sql: [u8], mut out: [u8]) -> i64 = "notch_ro_query"
+    fn open_files(pid: u32, part: [u8], mut out: [u8]) -> i64 = "notch_ro_open_files"
+    fn cwd(pid: u32, mut out: [u8]) -> i64 = "notch_ro_cwd"
+    fn procs(mut out: [u8]) -> i64 = "notch_ro_procs"
+    fn started(pid: u32) -> u64 = "notch_ro_started"
+}
+
+const PEEK_ROWS_BYTES: u64 = 262_144
+const PEEK_PATHS_BYTES: u64 = 16_384
+
+/// First column of every row, one row per line. Sees committed WAL content and never writes, not even
+/// to the `-shm` file. `.None` when the database cannot be read right now.
+pub fn peek_rows(path: str, sql: str) -> Option<Vec<str>> needs { notch.PeekSys } {
+    let out: Vec<u8> = Vec.filled(PEEK_ROWS_BYTES, 0)
+    let n = notch.PeekSys.query(path, sql, mut out)
+    if n < 0 { return .None }
+    .Some(peek_lines(out, n))
+}
+
+/// Paths containing `part` that process `pid` has open.
+pub fn peek_open_files(pid: u32, part: str) -> Vec<str> needs { notch.PeekSys } {
+    let out: Vec<u8> = Vec.filled(PEEK_PATHS_BYTES, 0)
+    let n = notch.PeekSys.open_files(pid, part, mut out)
+    peek_lines(out, n)
+}
+
+/// Working directory of process `pid`, empty when unknown.
+pub fn peek_cwd(pid: u32) -> str needs { notch.PeekSys } {
+    let out: Vec<u8> = Vec.filled(2048, 0)
+    let n = notch.PeekSys.cwd(pid, mut out)
+    let lines = peek_lines(out, n)
+    if lines.is_empty() { "" } else { lines[0].clone() }
+}
+
+priv fn peek_lines(out: [u8], n: i64) -> Vec<str> {
+    if n <= 0 { return [] }
+    std.text.from_utf8_lossy(out[0..n.to_u64()]).lines()
+}

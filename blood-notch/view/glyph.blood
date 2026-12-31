@@ -1,0 +1,53 @@
+/// The provider's logo with its session's status: a turning ring, or a badge at the lower right.
+namespace notch
+
+pub fn Provider.index(p: notch.Provider) -> u64 {
+    match p { .Claude => 0, .Codex => 1, .OpenCode => 2, .Copilot => 3, .Gemini => 4 }
+}
+
+priv fn view_logo(s: notch.UiState, p: notch.Provider, mut v: ui.View<notch.Msg>, size: f32) {
+    let box = ui.Size { w: size, h: size }
+    if s.logos is .Some(all) { v.image("logo", box, all[p.index()]) }
+    else { v.spacer("logo", .Fixed(size), .Fixed(size)) }
+    v.decorative()
+}
+
+/// `turning` draws the ring here; the collapsed notch leaves it to Core Animation instead.
+priv fn view_glyph(s: notch.UiState, p: notch.Provider, status: notch.Status, turning: bool, mut v: ui.View<notch.Msg>, swell: f32) {
+    let still = !(v.springs.pref is .Full)
+    let hold = v.style(ui.Style { scale: if status is .NeedsYou { 1.0 + 0.14 * swell } else { 1.0 } })
+    let fade = v.style(ui.Style { fade_enter: true, fade_exit: true })
+    v.stack("glyph", ui.Box { w: .Fixed(VIEW_GLYPH), h: .Fixed(VIEW_GLYPH), style: hold }) { mut v =>
+        v.decorative()
+        v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let size: f32 = if status is .Working { 13.0 } else { 20.0 }
+            let grow = v.spring("size", size, motion.SETTLE)
+            let dim = v.style(ui.Style { opacity: if status is .Idle { 0.55 } else { 1.0 } })
+            v.row("mark", ui.Box { w: .Hug, style: dim }) { mut v => view_logo(s, p, mut v, grow) }
+        }
+        let badge = match status {
+            .NeedsYou => "exclamationmark.circle.fill"
+            .Done => "checkmark.circle.fill"
+            .Failed => "xmark.octagon.fill"
+            .Working | .Idle => ""
+        }
+        if !badge.is_empty() {
+            v.row(badge, ui.Box { h: .Fill, align: .End, justify: .End, style: fade }) { mut v =>
+                let rim = v.style(ui.Style { corners: .Circle, bg: .Some(view_black(1.0)) })
+                v.row("rim", ui.Box { w: .Fixed(11.5), h: .Fixed(11.5), align: .Center, justify: .Center, style: rim }) { mut v =>
+                    v.system_symbol("badge", badge, 12.0, 9.5, 2u8, .Color { color: view_ink(status) })
+                }
+            }
+        } else if status is .Working && turning {
+            v.canvas_styled("ring", ui.Size { w: VIEW_GLYPH, h: VIEW_GLYPH }, fade) { mut c, _t =>
+                let mid = ui.canvas.Pt.new(VIEW_GLYPH * 0.5, VIEW_GLYPH * 0.5)
+                let r = VIEW_RING * 0.5 - 1.0
+                c.arc(mid, r, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: 1.75, ink: view_white(0.03) })
+                c.arc(mid, r, -1.5707964, 0.13, ui.canvas.StrokeStyle {
+                    width: 1.75, ink: view_white(0.95), caps: ui.CAP_ROUND
+                    drift: if still { .Still } else { .Spin { rad_per_s: 4.488 } }
+                })
+            }
+        }
+    }
+}

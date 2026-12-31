@@ -1,0 +1,147 @@
+/// Background scanner: polls every provider on its own thread and streams snapshots, one JSON
+/// line each, over a socket pair the UI loop waits on.
+namespace notch
+
+/// Memory of all adapters between polls.
+pub struct ScanCaches {
+    /// Processes that may be agents, and their children.
+    procs: Vec<notch.Proc> = []
+    procs_at_ms: u64 = 0
+    claude: notch.ClaudeCache = notch.ClaudeCache.new()
+    gemini: notch.GeminiCache = notch.GeminiCache.new()
+    codex: notch.CodexCache = notch.CodexCache.new()
+    opencode: notch.OpencodeCache = notch.OpencodeCache.new()
+    copilot: notch.CopilotCache = notch.CopilotCache.new()
+}
+
+priv const PROCS_EVERY_MS: u64 = 2000
+/// How often to look while an agent is busy, and otherwise.
+priv const POLL_BUSY_NS: u64 = 300_000_000
+priv const POLL_QUIET_NS: u64 = 1_000_000_000
+
+/// One pass over all providers, most urgent first.
+pub fn scan_once(home: str, now_ms: u64, mut c: notch.ScanCaches) -> notch.Snapshot needs { std.sys.Fs, notch.PeekSys } {
+    if now_ms >= c.procs_at_ms + PROCS_EVERY_MS || now_ms < c.procs_at_ms {
+        c.procs = agent_procs(list_procs())
+        c.procs_at_ms = now_ms
+    }
+    let out: Vec<notch.Session> = []
+    claude_scan(home, now_ms, c.procs, mut c.claude, mut out)
+    gemini_scan(home, now_ms, c.procs, mut c.gemini, mut out)
+    codex_scan(home, now_ms, c.procs, mut c.codex, mut out)
+    opencode_scan(home, now_ms, c.procs, mut c.opencode, mut out)
+    copilot_scan(home, now_ms, c.procs, mut c.copilot, mut out)
+    sort_sessions(mut out)
+    notch.Snapshot { sessions: move out }
+}
+
+/// The processes an adapter may ask about, so that polls do not search the whole table.
+pub fn agent_procs(all: [notch.Proc]) -> Vec<notch.Proc> {
+    let pids: Vec<u32> = []
+    for p in all {
+        for word in ["claude", "codex", "opencode", "copilot", "gemini", "node", "bun"] {
+            if p.command.contains(word) {
+                pids.push(p.pid)
+                break
+            }
+        }
+    }
+    let out: Vec<notch.Proc> = []
+    for p in all {
+        if pids.contains(p.pid) || pids.contains(p.ppid) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Urgent first; within one status, the most recent change first.
+pub fn sort_sessions(mut xs: Vec<notch.Session>) {
+    xs.sort_by() { a, b => a.status.rank().cmp(b.status.rank()).then(b.since_ms.cmp(a.since_ms)) }
+}
+
+/// Runs until the UI closes its end of the pair.
+priv fn scan_loop(move fd: std.os.Fd, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, notch.PeekSys } {
+    defer std.os.close_quiet(move fd)
+    let caches = notch.ScanCaches {}
+    let last = ""
+    let idle = std.bytes.Bytes.new()
+    while true {
+        let now = std.sys.Clock.wall()
+        let snap = scan_once(home, (now.ns / 1_000_000).to_u64(), mut caches)
+        let busy = false
+        for i in 0..snap.sessions.len() {
+            if snap.sessions[i].status.rank() <= 2 { busy = true }
+            // Changes with every byte an agent writes, and nothing on screen shows it.
+            snap.sessions[i].updated_ms = 0
+        }
+        let line = std.json.encode(snap)
+        if line != last {
+            last = line.clone()
+            line.push("\n")
+            let sent = try std.sys.Fs.write_all(fd, line)
+            if sent.is_err() { return }
+        }
+        // Sleeps for one poll, and ends as soon as the UI hangs up.
+        match try std.sys.read_fd_within(fd.borrow().raw_fd(), "scan", mut idle, if busy { POLL_BUSY_NS } else { POLL_QUIET_NS }, true) {
+            .Ok(n) => if n == 0 { return }
+            .Err(e) => if !(e.kind is .TimedOut) { return }
+        }
+        idle.clear()
+    }
+}
+
+/// The UI's end of the scanner's stream.
+pub linear struct Feed {
+    pub fd: std.os.Fd
+    buf: std.bytes.Bytes
+    thread: std.sys.Thread<()>
+}
+
+/// Starts the scanner thread.
+pub fn Feed.start(home: str) -> notch.Feed needs { std.sys.Threads, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, notch.PeekSys } fails { std.os.Errno, std.sys.IoError } {
+    // A write after the UI hangs up must fail instead of killing the process.
+    std.sys.Process.ignore_sigpipe()
+    let (mine, theirs) = std.os.unix_pair()?
+    let nb = try std.os.set_nonblocking(mine)
+    if move nb is .Err(e) {
+        std.os.close_quiet(move mine)
+        std.os.close_quiet(move theirs)
+        fail e
+    }
+    let spawned = std.sys.Thread.spawn((move theirs, home.clone()), { move arg =>
+        let (fd, home) = move arg
+        scan_loop(move fd, home)
+    })
+    let thread = match move spawned {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let (theirs, _) = move arg
+            std.os.close_quiet(move theirs)
+            std.os.close_quiet(move mine)
+            fail error
+        }
+    }
+    notch.Feed { fd: move mine, buf: std.bytes.Bytes.new(), thread: move thread }
+}
+
+/// Takes what has arrived; the newest complete snapshot, if any.
+pub fn Feed.take(mut f: notch.Feed) -> Option<notch.Snapshot> needs { std.sys.Fs } {
+    while true {
+        let n = std.sys.Fs.read_some(f.fd, mut f.buf) catch { _ => 0 }
+        if n == 0 { break }
+    }
+    let text = f.buf.to_str() catch { _ => return .None }
+    let lines = text.split("\n")
+    let n = lines.len()
+    if n < 2 { return .None }
+    f.buf.clear()
+    f.buf.push_str(lines[n - 1])
+    (try std.json.decode<notch.Snapshot>(lines[n - 2])).ok()
+}
+
+/// Hangs up, which ends the scanner thread, and waits for it.
+pub fn Feed.close(move f: notch.Feed) needs { std.os.Libc } {
+    let notch.Feed { fd, buf: _, thread } = move f
+    std.os.close_quiet(move fd)
+    std.sys.Thread.join(move thread)
+}

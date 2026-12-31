@@ -1,0 +1,15 @@
+namespace notch
+
+test "a snapshot survives the trip through json" {
+    let s = Session {
+        provider: .Codex, id: "a", title: "Fix \"it\"", project: "p", cwd: "/x/p", status: .NeedsYou
+        activity: "", since_ms: 1, updated_ms: 2, pid: 7
+    }
+    let snap = Snapshot { sessions: [s] }
+    assert std.json.decode<Snapshot>(std.json.encode(snap))? == snap
+}
+
+test "project name ignores a trailing slash" {
+    assert project_name("/a/b/") == "b"
+    assert project_name("/") == "/"
+}

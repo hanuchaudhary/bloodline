@@ -1,0 +1,163 @@
+namespace notch
+
+const CODEX_TEST_ID: str = "01900000-0000-7000-8000-000000000001"
+
+/// Runs `lines` as one rollout of a thread owned by pid 50 and returns the sessions shown.
+priv fn codex_play(home: str, lines: [str], procs: [notch.Proc], mut cache: notch.CodexCache) -> Vec<notch.Session> needs { std.sys.Fs, notch.PeekSys } fails { std.sys.IoError } {
+    let dir = std.path.join(home, ".codex/sessions/2026/01/02")
+    std.sys.Fs.make_dir_all(dir)?
+    let meta = r#"{"timestamp":"2026-01-02T00:00:00.000Z","type":"session_meta","payload":{"id":"x","cwd":"/w/demo","source":"cli","thread_source":"user"}}"#
+    let text = "$meta\n"
+    for l in lines { text.push("$l\n") }
+    std.sys.write_text(std.path.join(dir, "rollout-2026-01-02T00-00-00-$CODEX_TEST_ID.jsonl"), text)?
+    let out: Vec<notch.Session> = []
+    let now = notch.linetail_ms(std.sys.Fs.stat(dir)?.modified)
+    codex_collect(home, now, procs, [CodexOwner { id: CODEX_TEST_ID, pid: 50 }], mut cache, mut out)
+    out
+}
+
+priv fn codex_event_line(second: u64, payload: str) -> str {
+    "{\"timestamp\":\"2026-01-02T00:00:0$second.000Z\",\"type\":\"event_msg\",\"payload\":$payload}"
+}
+
+priv fn codex_item_line(second: u64, payload: str) -> str {
+    "{\"timestamp\":\"2026-01-02T00:00:0$second.000Z\",\"type\":\"response_item\",\"payload\":$payload}"
+}
+
+const CODEX_START: str = r#"{"type":"task_started","turn_id":"t"}"#
+
+test "codex turn states" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("codex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let cache = CodexCache.new()
+
+        let v = codex_play(home, [], [], mut cache)?
+        assert v.len() == 1 && v[0].status == .Idle && v[0].title == "demo" && v[0].pid == 50
+
+        let start = codex_event_line(1, CODEX_START)
+        let call = codex_item_line(2, r#"{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"await tools.exec_command({cmd:\"npm test\",\"workdir\":\"/w\"});"}"#)
+        v = codex_play(home, [start.clone(), call.clone()], [], mut cache)?
+        assert v[0].status == .Working && v[0].activity == "Running npm test"
+        assert v[0].since_ms == 1767312001000
+
+        let output = codex_item_line(3, r#"{"type":"custom_tool_call_output","call_id":"c1","output":"ok"}"#)
+        v = codex_play(home, [start.clone(), call.clone(), output.clone()], [], mut cache)?
+        assert v[0].status == .Working && v[0].activity == "Thinking"
+
+        let ask = codex_item_line(4, r#"{"type":"function_call","name":"request_user_input","call_id":"c2","arguments":"{}"}"#)
+        v = codex_play(home, [start.clone(), call.clone(), output.clone(), ask.clone()], [], mut cache)?
+        assert v[0].status == .NeedsYou && v[0].since_ms == 1767312004000
+
+        let done = codex_event_line(5, r#"{"type":"task_complete","turn_id":"t"}"#)
+        v = codex_play(home, [start.clone(), done.clone()], [], mut CodexCache.new())?
+        assert v[0].status == .Done && v[0].activity == "" && v[0].since_ms == 1767312005000
+
+        let bad = codex_event_line(5, r#"{"type":"task_complete","turn_id":"t","error":{"message":"m"}}"#)
+        v = codex_play(home, [start.clone(), bad.clone()], [], mut CodexCache.new())?
+        assert v[0].status == .Failed
+
+        let cut = codex_event_line(5, r#"{"type":"turn_aborted","turn_id":"t","reason":"interrupted"}"#)
+        v = codex_play(home, [start.clone(), call.clone(), cut.clone(), "{\"half"], [], mut CodexCache.new())?
+        assert v[0].status == .Done
+    }
+}
+
+test "an escalated codex call waits until a new child starts" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("codex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let cache = CodexCache.new()
+        let server = Proc { pid: 60, ppid: 50, tty: "", command: "mcp" }
+        let start = codex_event_line(1, CODEX_START)
+        let policy = r#"{"timestamp":"2026-01-02T00:00:01.000Z","type":"turn_context","payload":{"cwd":"/w/demo","approval_policy":"on-request","approvals_reviewer":"user"}}"#
+        let call = codex_item_line(2, r#"{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"await tools.exec_command({cmd:\"git push\",\"sandbox_permissions\":\"require_escalated\"});"}"#)
+        let v = codex_play(home, [policy.clone(), start.clone()], [server.clone()], mut cache)?
+        assert v[0].status == .Working
+        v = codex_play(home, [policy.clone(), start.clone(), call.clone()], [server.clone()], mut cache)?
+        assert v[0].status == .NeedsYou && v[0].activity == "Running git push"
+        v = codex_play(home, [policy.clone(), start.clone(), call.clone()], [server.clone(), Proc { pid: 61, ppid: 50, tty: "", command: "git" }], mut cache)?
+        assert v[0].status == .Working
+    }
+}
+
+test "codex names come from the index and the first message, and subagents stay hidden" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("codex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let hello = codex_event_line(1, r#"{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"<tag>\nAdd a button"}]}}"#)
+        let v = codex_play(home, [hello.clone()], [], mut CodexCache.new())?
+        assert v[0].title == "Add a button"
+        std.sys.write_text(std.path.join(home, ".codex/session_index.jsonl"), "{\"id\":\"$CODEX_TEST_ID\",\"thread_name\":\"Old\"}\n{\"id\":\"$CODEX_TEST_ID\",\"thread_name\":\"Buttons\"}\n")?
+        v = codex_play(home, [hello.clone()], [], mut CodexCache.new())?
+        assert v[0].title == "Buttons"
+
+        let path = std.path.join(home, "rollout-sub.jsonl")
+        std.sys.write_text(path, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\",\"source\":{\"subagent\":\"review\"}}}\n")?
+        let out: Vec<notch.Session> = []
+        codex_collect(home, 0, [], [CodexOwner { id: "sub", path, pid: 1 }], mut CodexCache.new(), mut out)
+        assert out.is_empty()
+    }
+}
+
+test "codex owners come from lock and rollout paths" {
+    let lock = codex_owner("/h/.codex/thread-writer-locks/$CODEX_TEST_ID.lock", 7)
+    assert lock is .Some(o) && o.id == CODEX_TEST_ID && o.path == ""
+    let path = "/h/.codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-$CODEX_TEST_ID.jsonl"
+    let file = codex_owner(path, 7)
+    assert file is .Some(o) && o.id == CODEX_TEST_ID && o.path == path
+    assert codex_owner("/h/.codex/thread-writer-locks/.coordination.lock", 7) is .None
+    assert codex_owner("/h/.codex/logs_2.sqlite", 7) is .None
+}
+
+test "codex scripts become activity lines" {
+    assert codex_script("text(await tools.apply_patch(\"*** Begin Patch\\n*** Update File: /w/a/lib.rs\\n@@\"))") == "Editing lib.rs"
+    assert codex_script("await tools.exec_command({\"cmd\": \"cargo build\"})") == "Running cargo build"
+    assert codex_script("await tools.view_image({path:\"/w/shot.png\"})") == "Reading shot.png"
+    assert codex_script("text(1 + 1)") == "Running a script"
+}
+
+test "a held lock file ties a codex thread to its process" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("codex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let _ = codex_play(home, [codex_event_line(1, CODEX_START)], [], mut CodexCache.new())?
+        let locks = std.path.join(home, ".codex/thread-writer-locks")
+        std.sys.Fs.make_dir_all(locks)?
+        let lock = std.path.join(locks, "$CODEX_TEST_ID.lock")
+        std.sys.write_text(lock, "")?
+        let me = std.sys.Process.pid()
+        let procs = [Proc { pid: me, ppid: 1, tty: "", command: "/opt/codex" }]
+        let now = notch.linetail_ms(std.sys.Fs.stat(lock)?.modified)
+        let held = std.sys.Fs.open(lock, .Read)?
+        let out: Vec<notch.Session> = []
+        let cache = CodexCache.new()
+        codex_scan(home, now, procs, mut cache, mut out)
+        std.sys.Fs.close(move held)?
+        assert out.len() == 1 && out[0].pid == me && out[0].status == .Working
+        out.clear()
+        codex_scan(home, now + 1000, procs, mut cache, mut out)
+        assert out.is_empty()
+    }
+}
+
+test "a daemon thread belongs to the window opened just before it in the same folder" {
+    // Thread born at 0x01a2cd826172 ms.
+    let id = "01a2cd82-6172-7a02-9d89-a37bb5c2c1e7"
+    let born: u64 = 0x01a2cd826172
+    let ws: Vec<notch.CodexWindow> = [
+        CodexWindow { pid: 1, cwd: "/x/a", started_ms: born - 90000 }
+        CodexWindow { pid: 2, cwd: "/x/a", started_ms: born - 3000 }
+        CodexWindow { pid: 3, cwd: "/x/a", started_ms: born + 60000 }
+        CodexWindow { pid: 4, cwd: "/x/b", started_ms: born - 100 }
+    ]
+    assert codex_window(ws, id, "/x/a") == .Some(2)
+    assert codex_window(ws, id, "/x/b") == .Some(4)
+    assert codex_window(ws, id, "/x/c") == .None
+    let resumed: Vec<notch.CodexWindow> = [ws[2].clone()]
+    assert codex_window(resumed, id, "/x/a") == .Some(3)
+}

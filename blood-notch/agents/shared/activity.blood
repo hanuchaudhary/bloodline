@@ -1,0 +1,147 @@
+/// One short present-tense line for a tool call, shared by every provider.
+namespace notch
+
+const ACTIVITY_MAX_CHARS: u64 = 60
+
+/// `detail` is the call's most useful argument: a path for file tools, a pattern for searches, a URL
+/// for fetches, a description for subagents. For shell tools pass the description when there is one,
+/// else the command; text that starts with a capital and has a space is taken as a description.
+pub fn activity_line(tool: str, detail: str) -> str {
+    let name = std.text.ascii_lower_str(activity_short_name(tool))
+    let arg = activity_first_line(detail)
+    let line = match name {
+        "bash" | "shell" | "shell_command" | "exec_command" | "local_shell" | "local_shell_call" | "exec" | "unified_exec" | "powershell" | "run_shell_command" | "run_in_terminal" | "container.exec" => activity_shell(arg)
+        "bashoutput" | "write_stdin" | "read_bash" | "write_bash" | "monitor" | "taskoutput" => "Watching a command"
+        "killshell" | "killbash" | "stop_bash" | "taskstop" => "Stopping a task"
+        "read" | "read_file" | "view" | "view_image" | "notebookread" | "read_many_files" => activity_with("Reading", activity_base(arg), "a file")
+        "edit" | "multiedit" | "notebookedit" | "replace" | "str_replace_editor" | "str_replace" | "patch" | "apply_patch" => activity_with("Editing", activity_base(activity_patch_path(detail, arg)), "files")
+        "write" | "write_file" | "create" | "create_file" => activity_with("Writing", activity_base(arg), "a file")
+        "grep" | "glob" | "search" | "rg" | "grep_search" | "grep_files" | "search_file_content" | "codesearch" | "file_search" => activity_with("Searching", arg, "files")
+        "ls" | "list" | "list_dir" | "list_directory" => activity_with("Listing", activity_base(arg), "files")
+        "websearch" | "web_search" | "web_search_call" | "google_web_search" => "Searching the web"
+        "webfetch" | "web_fetch" | "fetch" => activity_with("Reading", activity_host(arg), "a web page")
+        "agent" | "task" | "invoke_agent" | "spawn_agent" | "delegate_to_agent" => activity_with("Running agent:", arg, "")
+        "askuserquestion" | "ask_user" | "question" | "request_user_input" => "Asking you a question"
+        "exitplanmode" | "exit_plan_mode" => "Presenting a plan"
+        "todowrite" | "todoread" | "write_todos" | "update_plan" | "update_todo" | "taskcreate" | "taskupdate" => "Updating the plan"
+        "" => "Working"
+        _ => "Using ${activity_short_name(tool)}"
+    }
+    activity_cut(line)
+}
+
+/// Shortens text to 60 characters, ending in an ellipsis when something was cut.
+pub fn activity_cut(text: str) -> str {
+    let seen: u64 = 0
+    let keep: u64 = 0
+    for i in 0..text.len() {
+        if !text.is_char_boundary(i) { continue }
+        if seen == ACTIVITY_MAX_CHARS - 1 { keep = i }
+        seen += 1
+    }
+    if seen <= ACTIVITY_MAX_CHARS { return text.clone() }
+    let head: view str = text[0..keep]
+    "${head.trim()}…"
+}
+
+/// `mcp__server__tool` is shown as `tool`.
+priv fn activity_short_name(tool: str) -> str {
+    if !tool.starts_with("mcp__") { return tool.trim() }
+    let parts = tool.split("__")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn activity_first_line(text: str) -> str {
+    for line in text.lines() {
+        let t = line.trim()
+        if !t.is_empty() { return t }
+    }
+    ""
+}
+
+priv fn activity_with(verb: str, what: str, fallback: str) -> str {
+    if !what.is_empty() { return "$verb $what" }
+    if fallback.is_empty() { return "Running an agent" }
+    "$verb $fallback"
+}
+
+priv fn activity_base(path: str) -> str {
+    if path.is_empty() { "" } else { notch.project_name(path) }
+}
+
+/// The first file named by a Codex-style patch, or `arg` when `detail` is a plain path.
+priv fn activity_patch_path(detail: str, arg: str) -> str {
+    if !arg.starts_with("*** ") { return arg.clone() }
+    for line in detail.lines() {
+        for head in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
+            if line.starts_with(head) { return line[head.len()..].trim() }
+        }
+    }
+    ""
+}
+
+/// Host of the first URL in `text`, without credentials.
+priv fn activity_host(text: str) -> str {
+    let at = text.find("://") ?? return ""
+    let rest = text[at + 3..]
+    let end: u64 = 0
+    while end < rest.len() {
+        let c = rest.byte(end)
+        if c == '/' || c == '?' || c == '#' || c == ' ' || c == '"' { break }
+        end += 1
+    }
+    let host: str = rest[0..end].clone()
+    let parts = host.split("@")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn activity_shell(arg: str) -> str {
+    if arg.is_empty() { return "Running a command" }
+    let first = arg.byte(0)
+    let words = arg.split(" ")
+    if first >= 'A' && first <= 'Z' && words.len() > 1 && !words[0].contains("=") { return arg.clone() }
+    let command = activity_command(arg)
+    if command.is_empty() { "Running a command" } else { "Running $command" }
+}
+
+/// The program and its subcommand, skipping `cd dir &&`, `VAR=x` and `bash -lc`.
+priv fn activity_command(line: str) -> str {
+    let steps = line.split("&&")
+    let step = ""
+    for s in steps {
+        step = s.trim()
+        if !step.starts_with("cd ") { break }
+    }
+    let out = ""
+    let taken: u64 = 0
+    for raw in step.split(" ") {
+        let word = raw.replace("'", "").replace("\"", "")
+        if word.is_empty() { continue }
+        if taken == 0 {
+            if word.contains("=") || word == "sudo" || word == "env" || word == "-lc" || word == "-c" { continue }
+            let program = activity_base(word)
+            if program == "bash" || program == "zsh" || program == "sh" {
+                if step.contains(" -lc ") || step.contains(" -c ") { continue }
+            }
+            out = program
+            taken = 1
+            continue
+        }
+        if !activity_plain(word) { break }
+        out.push(" ")
+        out.push(word)
+        taken += 1
+        if taken == 3 || word != "run" { break }
+    }
+    out
+}
+
+/// Whether `word` reads like a subcommand, not a flag, path or operator.
+priv fn activity_plain(word: str) -> bool {
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        let letter = c >= 'a' && c <= 'z'
+        if !letter && (i == 0 || !(c == '-' || c == ':' || c == '_' || (c >= '0' && c <= '9'))) { return false }
+    }
+    !word.is_empty()
+}

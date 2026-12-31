@@ -1,0 +1,462 @@
+/// Codex sessions, read from the rollout files under `~/.codex/sessions`.
+///
+/// A running Codex holds `thread-writer-locks/<id>.lock` (or the rollout itself) open, which ties each
+/// thread to its process. Codex does not write approval prompts to disk, so a call that asks for
+/// escalated permissions counts as waiting until its process starts a new child.
+namespace notch
+
+const CODEX_TITLE_MS: u64 = 5000
+const CODEX_FIND_MS: u64 = 2000
+const CODEX_GATE_MS: u64 = 1000
+/// How long to trust the list of open threads; asking for it is the costly part of a poll.
+const CODEX_OWNERS_MS: u64 = 1000
+
+/// What earlier polls learned about each thread.
+pub struct CodexCache {
+    tracks: Vec<notch.CodexTrack> = []
+    owners: Vec<notch.CodexOwner> = []
+    owners_ms: u64 = 0
+    /// Codex windows whose sessions live in the shared daemon.
+    windows: Vec<notch.CodexWindow> = []
+    titles_ms: u64 = 0
+    titles_stamp: u64 = 0
+}
+
+pub fn CodexCache.new() -> notch.CodexCache { notch.CodexCache {} }
+
+/// One thread some Codex process has open.
+struct CodexOwner {
+    id: str
+    /// Rollout path, empty when only the lock is open.
+    path: str = ""
+    pid: u32 = 0
+}
+
+struct CodexTrack {
+    id: str
+    seen: bool = true
+    path: str = ""
+    searched_ms: u64 = 0
+    tail: notch.LineTail = notch.LineTail {}
+    head_read: bool = false
+    /// A subagent or internal thread.
+    hidden: bool = false
+    cwd: str = ""
+    name: str = ""
+    first_message: str = ""
+    turn: notch.AgentTurn = notch.AgentTurn {}
+    phase: str = "Thinking"
+    errored: bool = false
+    /// Escalations go to the user, not to a reviewer model.
+    user_approves: bool = true
+    /// Children the process had while no call was pending, such as MCP servers.
+    children: Vec<u32> = []
+}
+
+/// A `codex` process in a terminal that owns no thread itself, because the daemon does.
+@derive(Eq, Show)
+pub struct CodexWindow {
+    pid: u32
+    cwd: str
+    started_ms: u64
+}
+
+/// Appends every live Codex session to `out`.
+pub fn codex_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.CodexCache, mut out: Vec<notch.Session>) needs { std.sys.Fs, notch.PeekSys } {
+    if cache.owners_ms == 0 || now_ms >= cache.owners_ms + CODEX_OWNERS_MS || now_ms < cache.owners_ms {
+        cache.owners_ms = now_ms
+        cache.owners = []
+        for p in procs {
+            let name = notch.project_name(p.command)
+            if name != "codex" && !name.starts_with("codex-") { continue }
+            for path in peek_open_files(p.pid, "/.codex/") {
+                if codex_owner(path, p.pid) is .Some(o) { codex_own(mut cache.owners, o.clone()) }
+            }
+        }
+        cache.windows = []
+        for p in procs {
+            if p.tty.is_empty() || notch.project_name(p.command) != "codex" { continue }
+            let owns = false
+            for o in cache.owners { if o.pid == p.pid { owns = true } }
+            if !owns { cache.windows.push(CodexWindow { pid: p.pid, cwd: peek_cwd(p.pid), started_ms: notch.PeekSys.started(p.pid) }) }
+        }
+    }
+    let owners = cache.owners.clone()
+    codex_collect(home, now_ms, procs, owners, mut cache, mut out)
+}
+
+/// The thread an open file belongs to.
+priv fn codex_owner(path: str, pid: u32) -> Option<notch.CodexOwner> {
+    let leaf = notch.project_name(path)
+    if path.contains("/thread-writer-locks/") {
+        if leaf.len() != 41 || !leaf.ends_with(".lock") { return .None }
+        return .Some(CodexOwner { id: leaf[0..36].clone(), pid })
+    }
+    if !path.contains("/sessions/") || !leaf.starts_with("rollout-") || !leaf.ends_with(".jsonl") || leaf.len() < 50 { return .None }
+    .Some(CodexOwner { id: leaf[leaf.len() - 42..leaf.len() - 6].clone(), path: path.clone(), pid })
+}
+
+priv fn codex_own(mut owners: Vec<notch.CodexOwner>, move o: notch.CodexOwner) {
+    for i in 0..owners.len() {
+        if owners[i].id == o.id {
+            if owners[i].path.is_empty() { owners[i].path = o.path.clone() }
+            return
+        }
+    }
+    owners.push(move o)
+}
+
+priv fn codex_collect(home: str, now_ms: u64, procs: [notch.Proc], owners: [notch.CodexOwner], mut cache: notch.CodexCache, mut out: Vec<notch.Session>) needs { std.sys.Fs, notch.PeekSys } {
+    for t in mut cache.tracks { t.seen = false }
+    for o in owners {
+        let at = codex_track(mut cache, o)
+        codex_follow(home, now_ms, o, mut cache.tracks[at])
+    }
+    cache.tracks.retain { t => t.seen }
+    codex_titles(home, now_ms, mut cache)
+    for i in 0..cache.tracks.len() {
+        if cache.tracks[i].hidden || !cache.tracks[i].head_read { continue }
+        if cache.tracks[i].tail.modified_ms + AGENTLOG_DAY_MS < now_ms { continue }
+        let pid = codex_pid(owners, cache.tracks[i].id)
+        let blocked = codex_blocked(now_ms, pid, procs, mut cache.tracks[i])
+        let shown = if codex_has_tty(procs, pid) { pid } else { codex_window(cache.windows, cache.tracks[i].id, cache.tracks[i].cwd) ?? pid }
+        out.push(codex_session(cache.tracks[i], shown, blocked))
+    }
+}
+
+priv fn codex_pid(owners: [notch.CodexOwner], id: str) -> u32 {
+    for o in owners {
+        if o.id == id { return o.pid }
+    }
+    0
+}
+
+priv fn codex_has_tty(procs: [notch.Proc], pid: u32) -> bool {
+    for p in procs { if p.pid == pid { return !p.tty.is_empty() } }
+    false
+}
+
+/// Creation time in a version 7 UUID, `0` for anything else.
+priv fn codex_created_ms(id: str) -> u64 {
+    if id.len() != 36 || id.byte(14) != '7' { return 0 }
+    let ms: u64 = 0
+    for i in 0..13u64 {
+        if i == 8 { continue }
+        let c = id.byte(i).to_u64()
+        let d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { return 0 }
+        ms = ms * 16 + d
+    }
+    ms
+}
+
+/// The window showing thread `id`: the last one opened in its folder before the thread began. A resumed
+/// thread is older than its window, so then the newest window in the folder counts.
+pub fn codex_window(windows: [notch.CodexWindow], id: str, cwd: str) -> Option<u32> {
+    let born = codex_created_ms(id) + 2000
+    let before: Option<u64> = .None
+    let newest: Option<u64> = .None
+    for i in 0..windows.len() {
+        let w = windows[i].started_ms
+        if windows[i].cwd != cwd { continue }
+        if w <= born && (before is .None || w > windows[before ?? 0].started_ms) { before = .Some(i) }
+        if newest is .None || w > windows[newest ?? 0].started_ms { newest = .Some(i) }
+    }
+    if before is .Some(i) { return .Some(windows[i].pid) }
+    if newest is .Some(i) { return .Some(windows[i].pid) }
+    if windows.len() == 1 { .Some(windows[0].pid) } else { .None }
+}
+
+priv fn codex_session(t: notch.CodexTrack, pid: u32, blocked: bool) -> notch.Session {
+    let v = t.turn.view(t.phase, blocked)
+    let title = if t.name.is_empty() { t.first_message.clone() } else { t.name.clone() }
+    Session {
+        provider: .Codex, id: t.id.clone(), title: agentlog_title(title, t.cwd), project: notch.project_name(t.cwd)
+        cwd: t.cwd.clone(), status: v.status, activity: v.activity.clone()
+        since_ms: if v.since == 0 { t.tail.modified_ms } else { v.since }, updated_ms: t.tail.modified_ms, pid
+    }
+}
+
+/// Whether a pending escalated call still waits for the user.
+priv fn codex_blocked(now_ms: u64, pid: u32, procs: [notch.Proc], mut t: notch.CodexTrack) -> bool {
+    let started = false
+    let children: Vec<u32> = []
+    for p in procs {
+        if pid == 0 || p.ppid != pid { continue }
+        children.push(p.pid)
+        if !t.children.contains(p.pid) { started = true }
+    }
+    let n = t.turn.calls.len()
+    if n == 0 {
+        t.children = children
+        return false
+    }
+    t.user_approves && !started && t.turn.calls[n - 1].at + CODEX_GATE_MS < now_ms
+}
+
+priv fn codex_track(mut cache: notch.CodexCache, o: notch.CodexOwner) -> u64 {
+    for i in 0..cache.tracks.len() {
+        if cache.tracks[i].id == o.id {
+            cache.tracks[i].seen = true
+            return i
+        }
+    }
+    cache.tracks.push(CodexTrack { id: o.id.clone() })
+    cache.tracks.len() - 1
+}
+
+/// Read what the rollout gained since the last poll.
+priv fn codex_follow(home: str, now_ms: u64, o: notch.CodexOwner, mut t: notch.CodexTrack) needs { std.sys.Fs } {
+    if t.path.is_empty() {
+        t.path = o.path.clone()
+        if t.path.is_empty() && t.searched_ms + CODEX_FIND_MS <= now_ms {
+            // An old rollout is found by the first full search; later ones only wait for a new file.
+            t.path = codex_find(home, t.id, if t.searched_ms == 0 { std.u64.MAX } else { 2 })
+            t.searched_ms = now_ms
+        }
+        if t.path.is_empty() { return }
+    }
+    if !t.head_read { codex_head(mut t) }
+    if t.hidden { return }
+    let path = t.path.clone()
+    let got = linetail_read(path, mut t.tail) catch { std.sys.IoError { .. } => return }
+    if got.reset { t.turn = AgentTurn {} }
+    let bytes = got.bytes.view_of()
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        codex_line(bytes[from..i], mut t)
+        from = i + 1
+    }
+}
+
+/// The rollout of thread `id`, looking at the newest `days` day folders.
+priv fn codex_find(home: str, id: str, days: u64) -> str needs { std.sys.Fs } {
+    let root = std.path.join(home, ".codex/sessions")
+    let left = days
+    let want = "-$id.jsonl"
+    for y in codex_dirs(root) {
+        for m in codex_dirs(y) {
+            for d in codex_dirs(m) {
+                if left == 0 { return "" }
+                left -= 1
+                for f in std.sys.Fs.list(d) catch { std.sys.IoError { .. } => [] } {
+                    if f.name.ends_with(want) { return std.path.join(d, f.name) }
+                }
+            }
+        }
+    }
+    ""
+}
+
+/// Subfolders of `dir`, newest name first.
+priv fn codex_dirs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } {
+        if e.kind is .Dir { out.push(std.path.join(dir, e.name)) }
+    }
+    out.reverse()
+    out
+}
+
+/// The first line names the folder and says whether this is a thread the user started.
+priv fn codex_head(mut t: notch.CodexTrack) needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(t.path, .Read) catch { std.sys.IoError { .. } => return }
+    let got = (try std.sys.Fs.read_at(fd, 0, 262_144, mut buf)).ok() ?? 0
+    std.sys.Fs.close_quiet(move fd)
+    let end: u64 = 0
+    while end < got && buf.byte(end) != '\n' { end += 1 }
+    if end == got && got < 262_144 { return }
+    t.head_read = true
+    let meta = (try std.json.Cursor.new(buf.view_of()[0..end]).field("payload")).ok()
+    if meta is .Some(p) {
+        if t.cwd.is_empty() { t.cwd = agentlog_str(p, "cwd") }
+        let who = agentlog_str(p, "thread_source")
+        // A plain name such as "cli" is a user session; subagents store an object.
+        t.hidden = (agentlog_has(p, "source") && agentlog_str(p, "source").is_empty()) || !(who == "" || who == "user")
+    }
+}
+
+priv fn codex_line(line: [u8], mut t: notch.CodexTrack) {
+    let c = std.json.Cursor.new(line)
+    let kind = agentlog_str(c, "type")
+    if !(kind == "event_msg" || kind == "response_item" || kind == "turn_context") { return }
+    let at = agentlog_time(c, "timestamp")
+    let .Some(p) = (try c.field("payload")).ok() else { return }
+    if kind == "turn_context" {
+        let cwd = agentlog_str(p, "cwd")
+        if !cwd.is_empty() { t.cwd = cwd }
+        t.user_approves = agentlog_str(p, "approval_policy") != "never" && agentlog_str(p, "approvals_reviewer") is "" | "user"
+        return
+    }
+    let what = agentlog_str(p, "type")
+    if kind == "event_msg" { codex_event(what, p, at, mut t) } else { codex_item(what, p, at, mut t) }
+}
+
+priv fn codex_event(what: str, p: std.json.Cursor, at: u64, mut t: notch.CodexTrack) {
+    match what {
+        "task_started" | "turn_started" => {
+            t.turn.calls = []
+            t.turn.enter(.Working, at)
+            t.phase = "Thinking"
+            t.errored = false
+        }
+        "task_complete" | "turn_complete" => t.turn.enter(if t.errored || agentlog_has(p, "error") { .Failed } else { .Done }, at)
+        "turn_aborted" => t.turn.enter(if agentlog_has(p, "error") || agentlog_str(p, "reason") == "budget_limited" { .Failed } else { .Done }, at)
+        "error" => { t.errored = true }
+        "thread_name_updated" => {
+            let name = agentlog_str(p, "thread_name")
+            if !name.is_empty() { t.name = name }
+        }
+        "user_message" => codex_first(agentlog_str(p, "message"), mut t)
+        "item_completed" => {
+            let item = (try p.field("item")).ok()
+            if item is .Some(i) && agentlog_str(i, "type") == "UserMessage" {
+                let text: Option<std.json.Cursor> = try { .Some(i.field("content")?.index(0)?) } catch { std.json.Bad { .. } => .None }
+                if text is .Some(x) { codex_first(agentlog_str(x, "text"), mut t) }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn codex_first(text: str, mut t: notch.CodexTrack) {
+    if t.first_message.is_empty() && !t.tail.clipped { t.first_message = text.clone() }
+}
+
+priv fn codex_item(what: str, p: std.json.Cursor, at: u64, mut t: notch.CodexTrack) {
+    if what.ends_with("_output") {
+        t.turn.result(agentlog_str(p, "call_id"), at)
+        t.phase = "Thinking"
+        return
+    }
+    let assistant = what == "reasoning" || what.ends_with("_call") || (what == "message" && agentlog_str(p, "role") == "assistant")
+    if !assistant { return }
+    // Without a start event in view, any model output means a turn is running.
+    if t.turn.status is .Idle { t.turn.enter(.Working, at) }
+    if !(t.turn.status is .Working) { return }
+    t.errored = false
+    match what {
+        "message" => { t.phase = "Writing" }
+        "reasoning" => { t.phase = "Thinking" }
+        "web_search_call" => { t.phase = notch.activity_line("web_search", "") }
+        "function_call" | "custom_tool_call" | "local_shell_call" => {
+            let call = codex_call(what, p)
+            call.at = at
+            t.turn.call(move call)
+        }
+        _ => ()
+    }
+}
+
+priv fn codex_call(what: str, p: std.json.Cursor) -> notch.AgentCall {
+    let id = agentlog_str(p, "call_id")
+    let name = agentlog_str(p, "name")
+    if what == "custom_tool_call" {
+        let input = agentlog_str(p, "input")
+        let gated = input.contains("require_escalated")
+        if name == "exec" { return AgentCall { id, line: codex_script(input), gated } }
+        return AgentCall { id, line: notch.activity_line(name, input), gated }
+    }
+    if what == "local_shell_call" {
+        let action = (try p.field("action")).ok()
+        let detail = if action is .Some(a) { agentlog_detail(a) } else { "" }
+        return AgentCall { id, line: notch.activity_line("shell", detail) }
+    }
+    let args = agentlog_str(p, "arguments")
+    let detail = agentlog_detail(std.json.Cursor.new(args))
+    AgentCall {
+        id, line: notch.activity_line(if name == "wait" { "write_stdin" } else { name }, detail)
+        asks: name == "request_user_input" || name == "request_permissions", gated: args.contains("require_escalated")
+    }
+}
+
+/// Activity of a code-mode script such as `await tools.exec_command({cmd:"npm test"})`.
+priv fn codex_script(input: str) -> str {
+    let at = input.find("tools.") ?? return "Running a script"
+    let from = at + 6
+    let end = from
+    while end < input.len() && codex_ident(input.byte(end)) { end += 1 }
+    let tool: str = input[from..end].clone()
+    match tool {
+        "apply_patch" => {
+            for head in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
+                let hit = (try input.find(head)).ok()
+                if hit is .Some(i) { return notch.activity_line("apply_patch", codex_until_break(input, i + head.len())) }
+            }
+            notch.activity_line("apply_patch", "")
+        }
+        "web__run" => notch.activity_line("web_search", "")
+        "view_image" => notch.activity_line(tool, codex_value(input, end, "path"))
+        _ => notch.activity_line(tool, codex_value(input, end, "cmd"))
+    }
+}
+
+priv fn codex_ident(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// Text up to a quote, a line break or an escape.
+priv fn codex_until_break(s: str, from: u64) -> str {
+    let end = from
+    while end < s.len() && !(s.byte(end) == '\n' || s.byte(end) == '\\' || s.byte(end) == '"' || s.byte(end) == '`') { end += 1 }
+    s[from..end].clone()
+}
+
+/// The double-quoted value written after `key:` or `"key":`.
+priv fn codex_value(input: str, from: u64, key: str) -> str {
+    let at = input.find_from(key, from) ?? return ""
+    let i = at + key.len()
+    while i < input.len() && (input.byte(i) == '"' || input.byte(i) == ':' || input.byte(i) == ' ') {
+        if input.byte(i) == '"' && input.byte(i - 1) != key.byte(key.len() - 1) { break }
+        i += 1
+    }
+    (try std.json.get_str(input, mut i)).ok() ?? ""
+}
+
+/// Refresh names from the state database, or from the name index when it cannot be read.
+priv fn codex_titles(home: str, now_ms: u64, mut cache: notch.CodexCache) needs { std.sys.Fs, notch.PeekSys } {
+    if cache.tracks.is_empty() { return }
+    let missing = false
+    for t in cache.tracks { if t.name.is_empty() { missing = true } }
+    if cache.titles_ms + (if missing { 1000 } else { CODEX_TITLE_MS }) > now_ms { return }
+    cache.titles_ms = now_ms
+    let root = std.path.join(home, ".codex")
+    let db = ""
+    for f in std.sys.Fs.list(root) catch { std.sys.IoError { .. } => [] } {
+        if f.name.starts_with("state_") && f.name.ends_with(".sqlite") { db = std.path.join(root, f.name) }
+    }
+    let index = std.path.join(root, "session_index.jsonl")
+    let stamp = agentlog_stamp(db) ^ agentlog_stamp("$db-wal") ^ agentlog_stamp(index)
+    if !missing && stamp == cache.titles_stamp { return }
+    cache.titles_stamp = stamp
+    let ids = ""
+    for t in cache.tracks {
+        if !codex_plain_id(t.id) { continue }
+        if !ids.is_empty() { ids.push(",") }
+        ids.push("'${t.id}'")
+    }
+    let sql = "select json_object('id', id, 'name', coalesce(nullif(name, ''), substr(title, 1, 400))) from threads where id in ($ids)"
+    let rows = if db.is_empty() { Option<Vec<str>>.None } else { peek_rows(db, sql) }
+    if rows is .Some(lines) {
+        for line in lines { codex_name(line, "name", mut cache) }
+        return
+    }
+    let text = std.sys.Fs.read_regular_bounded(index, 4_194_304) catch { std.sys.IoError { .. } => return }
+    for line in std.text.from_utf8_lossy(text).lines() { codex_name(line, "thread_name", mut cache) }
+}
+
+priv fn codex_name(line: str, key: str, mut cache: notch.CodexCache) {
+    let c = std.json.Cursor.new(line)
+    let id = agentlog_str(c, "id")
+    let name = agentlog_str(c, key)
+    if name.is_empty() { return }
+    for t in mut cache.tracks {
+        if t.id == id { t.name = name.clone() }
+    }
+}
+
+priv fn codex_plain_id(id: str) -> bool {
+    for i in 0..id.len() {
+        if !codex_ident(id.byte(i)) && id.byte(i) != '-' { return false }
+    }
+    true
+}

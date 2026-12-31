@@ -1,0 +1,217 @@
+/// Copilot CLI sessions, read from `~/.copilot/session-state/<id>`.
+///
+/// A running Copilot keeps an `inuse.<pid>.lock` file in its session folder. It never writes permission
+/// prompts to disk, so those show as working; questions and plan reviews are tool calls and are seen.
+namespace notch
+
+/// How long to trust the list of session folders and their locks.
+const COPILOT_LIST_MS: u64 = 1000
+
+/// What earlier polls learned about each session folder.
+pub struct CopilotCache {
+    listed_ms: u64 = 0
+    tracks: Vec<notch.CopilotTrack> = []
+}
+
+pub fn CopilotCache.new() -> notch.CopilotCache { notch.CopilotCache {} }
+
+struct CopilotTrack {
+    id: str
+    seen: bool = true
+    dir_stamp: u64 = 0
+    /// Processes named by the folder's lock files.
+    locks: Vec<u32> = []
+    info_stamp: u64 = 0
+    cwd: str = ""
+    summary: str = ""
+    first_message: str = ""
+    tail: notch.LineTail = notch.LineTail {}
+    turn: notch.AgentTurn = notch.AgentTurn {}
+    /// The agent's own words for what it is doing.
+    intent: str = ""
+    /// The last message asked for tools, so the turn goes on after this step.
+    more: bool = false
+    closed: bool = false
+}
+
+/// Appends every live Copilot session to `out`.
+pub fn copilot_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.CopilotCache, mut out: Vec<notch.Session>) needs { std.sys.Fs } {
+    let pids: Vec<u32> = []
+    for p in procs {
+        let name = notch.project_name(p.command)
+        if name.starts_with("copilot") || name == "node" { pids.push(p.pid) }
+    }
+    if pids.is_empty() { return }
+    let root = std.path.join(home, ".copilot/session-state")
+    if cache.listed_ms == 0 || now_ms >= cache.listed_ms + COPILOT_LIST_MS || now_ms < cache.listed_ms {
+        cache.listed_ms = now_ms
+        for t in mut cache.tracks { t.seen = false }
+        for e in std.sys.Fs.list(root) catch { std.sys.IoError { .. } => [] } {
+            if !(e.kind is .Dir) { continue }
+            let at = copilot_track(mut cache, e.name)
+            copilot_locks(std.path.join(root, e.name), mut cache.tracks[at])
+        }
+        cache.tracks.retain { t => t.seen }
+    }
+    for t in mut cache.tracks {
+        let pid = copilot_owner(t.locks, pids)
+        if pid == 0 { continue }
+        copilot_follow(std.path.join(root, t.id), mut t)
+        if copilot_session(t, now_ms, pid) is .Some(s) { out.push(s.clone()) }
+    }
+}
+
+priv fn copilot_track(mut cache: notch.CopilotCache, id: str) -> u64 {
+    for i in 0..cache.tracks.len() {
+        if cache.tracks[i].id == id {
+            cache.tracks[i].seen = true
+            return i
+        }
+    }
+    cache.tracks.push(CopilotTrack { id: id.clone() })
+    cache.tracks.len() - 1
+}
+
+/// List the folder again only when an entry came or went.
+priv fn copilot_locks(dir: str, mut t: notch.CopilotTrack) needs { std.sys.Fs } {
+    let stamp = agentlog_stamp(dir)
+    if stamp == t.dir_stamp { return }
+    t.dir_stamp = stamp
+    t.locks = []
+    for f in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } {
+        if !f.name.starts_with("inuse.") || !f.name.ends_with(".lock") || f.name.len() < 12 { continue }
+        let pid = (try std.num.parse_u64(f.name[6..f.name.len() - 5])).ok()
+        if pid is .Some(n) { t.locks.push(n.to_u32()) }
+    }
+}
+
+priv fn copilot_owner(locks: [u32], pids: [u32]) -> u32 {
+    for l in locks {
+        for p in pids { if l == p { return l } }
+    }
+    0
+}
+
+priv fn copilot_session(t: notch.CopilotTrack, now_ms: u64, pid: u32) -> Option<notch.Session> {
+    // A leftover lock may name a reused pid, so an old log is not live.
+    if t.closed || (t.tail.modified_ms > 0 && t.tail.modified_ms + AGENTLOG_DAY_MS < now_ms) { return .None }
+    let v = t.turn.view(if t.intent.is_empty() { "Thinking" } else { t.intent }, false)
+    let title = if t.summary.is_empty() { t.first_message.clone() } else { t.summary.clone() }
+    .Some(Session {
+        provider: .Copilot, id: t.id.clone(), title: agentlog_title(title, t.cwd), project: notch.project_name(t.cwd)
+        cwd: t.cwd.clone(), status: v.status, activity: v.activity.clone()
+        since_ms: if v.since == 0 { t.tail.modified_ms } else { v.since }, updated_ms: t.tail.modified_ms, pid
+    })
+}
+
+priv fn copilot_follow(dir: str, mut t: notch.CopilotTrack) needs { std.sys.Fs } {
+    let info = std.path.join(dir, "workspace.yaml")
+    let stamp = agentlog_stamp(info)
+    if stamp != t.info_stamp {
+        t.info_stamp = stamp
+        let text = std.sys.Fs.read_regular_bounded(info, 65_536) catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
+        copilot_info(std.text.from_utf8_lossy(text), mut t)
+    }
+    let got = linetail_read(std.path.join(dir, "events.jsonl"), mut t.tail) catch { std.sys.IoError { .. } => return }
+    if got.reset {
+        t.turn = AgentTurn {}
+        t.closed = false
+    }
+    let bytes = got.bytes.view_of()
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        copilot_line(bytes[from..i], mut t)
+        from = i + 1
+    }
+}
+
+/// The two fields used from `workspace.yaml`: plain, quoted or block text.
+priv fn copilot_info(text: str, mut t: notch.CopilotTrack) {
+    let block = false
+    for line in text.lines() {
+        if block {
+            if line.trim().is_empty() { continue }
+            block = false
+            if line.starts_with(" ") && !line.trim().starts_with("<") {
+                t.summary = line.trim().clone()
+                continue
+            }
+        }
+        if line.starts_with("cwd: ") { t.cwd = copilot_scalar(line[5..].clone()) }
+        if line.starts_with("summary: ") {
+            let v = copilot_scalar(line[9..].clone())
+            block = v.starts_with("|") || v.starts_with(">")
+            t.summary = if block { "" } else { v }
+        }
+    }
+}
+
+priv fn copilot_scalar(raw: str) -> str {
+    let v: str = raw.trim().clone()
+    let n = v.len()
+    if n < 2 { return v }
+    if v.starts_with("\"") {
+        let at: u64 = 0
+        return (try std.json.get_str(v, mut at)).ok() ?? v[1..n - 1].clone()
+    }
+    if v.starts_with("'") && v.ends_with("'") {
+        let inner: str = v[1..n - 1].clone()
+        return inner.replace("''", "'")
+    }
+    v
+}
+
+priv fn copilot_line(line: [u8], mut t: notch.CopilotTrack) {
+    let c = std.json.Cursor.new(line)
+    let kind = agentlog_str(c, "type")
+    let at = agentlog_time(c, "timestamp")
+    let .Some(d) = (try c.field("data")).ok() else { return }
+    match kind {
+        "session.start" | "session.resume" => {
+            t.closed = false
+            t.turn = AgentTurn { since: at }
+            t.intent = ""
+            let ctx = (try d.field("context")).ok()
+            if ctx is .Some(x) && t.cwd.is_empty() { t.cwd = agentlog_str(x, "cwd") }
+        }
+        "session.shutdown" => { t.closed = true }
+        "user.message" => {
+            if t.first_message.is_empty() && !t.tail.clipped { t.first_message = agentlog_str(d, "content") }
+            if !(t.turn.status is .Working) { t.intent = "" }
+            t.turn.enter(.Working, at)
+            t.more = false
+        }
+        "assistant.turn_start" => t.turn.enter(.Working, at)
+        "assistant.message" => {
+            // Messages of a subagent do not end the session's own turn.
+            if agentlog_str(d, "parentToolCallId").is_empty() {
+                let first = (try d.field("toolRequests")).ok()
+                t.more = first is .Some(r) && (try r.index(0)).is_ok()
+            }
+        }
+        "assistant.turn_end" => { if !t.more && t.turn.calls.is_empty() { t.turn.enter(.Done, at) } }
+        "abort" => t.turn.enter(.Done, at)
+        "session.error" => t.turn.enter(.Failed, at)
+        "tool.execution_start" => copilot_tool(d, at, mut t)
+        "tool.execution_complete" => t.turn.result(agentlog_str(d, "toolCallId"), at)
+        _ => ()
+    }
+}
+
+priv fn copilot_tool(d: std.json.Cursor, at: u64, mut t: notch.CopilotTrack) {
+    let name = agentlog_str(d, "toolName")
+    let args = (try d.field("arguments")).ok()
+    let detail = ""
+    if args is .Some(a) {
+        if name == "report_intent" {
+            t.intent = notch.activity_cut(agentlog_str(a, "intent"))
+            return
+        }
+        // `apply_patch` passes its patch as plain text.
+        detail = (try a.as_str()).ok() ?? agentlog_detail(a)
+    }
+    t.turn.call(AgentCall {
+        id: agentlog_str(d, "toolCallId"), line: notch.activity_line(name, detail), asks: name == "ask_user" || name == "exit_plan_mode", at
+    })
+}

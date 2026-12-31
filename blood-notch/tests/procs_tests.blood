@@ -1,0 +1,22 @@
+namespace notch
+
+test "rows keep commands with spaces and drop the no-terminal mark" {
+    let v = parse_procs("    1     0 -       /sbin/launchd\n  310   200 ttys003  /opt/My Tools/codex\nnoise\n  7 1 -\n")
+    assert v.len() == 2
+    assert v[0] == Proc { pid: 1, ppid: 0, tty: "", command: "/sbin/launchd" }
+    assert v[1] == Proc { pid: 310, ppid: 200, tty: "ttys003", command: "/opt/My Tools/codex" }
+}
+
+test "the live process table has rows" {
+    provide { notch.PeekSys } {
+        let v = list_procs()
+        assert v.len() > 10
+    }
+}
+
+test "only agents and their children are kept for the adapters" {
+    let v = parse_procs("1 0 - /sbin/launchd\n5 1 - /opt/bin/codex\n6 5 - /bin/zsh\n7 6 - /bin/ls\n8 1 - /x/claude/versions/2.1\n")
+    let pids: Vec<u32> = []
+    for p in agent_procs(v) { pids.push(p.pid) }
+    assert pids == [5, 6, 8]
+}

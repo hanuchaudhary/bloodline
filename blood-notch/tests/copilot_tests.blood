@@ -1,0 +1,73 @@
+namespace notch
+
+/// Runs `events` as the log of one session held by pid 50 and returns the sessions shown.
+priv fn copilot_play(home: str, events: [str], mut cache: notch.CopilotCache) -> Vec<notch.Session> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(home, ".copilot/session-state/s1")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "inuse.50.lock"), "50")?
+    std.sys.write_text(std.path.join(dir, "workspace.yaml"), "id: s1\ncwd: /w/demo\nsummary: |-\n  Fix the menu\n  more\nbranch: main\n")?
+    let text = ""
+    for i in 0..events.len() {
+        text.push("{\"timestamp\":\"2026-01-02T00:00:0$i.000Z\",${events[i]}}\n")
+    }
+    std.sys.write_text(std.path.join(dir, "events.jsonl"), text)?
+    let out: Vec<notch.Session> = []
+    let now = notch.linetail_ms(std.sys.Fs.stat(dir)?.modified)
+    copilot_scan(home, now, [Proc { pid: 50, ppid: 1, tty: "ttys001", command: "/opt/copilot" }], mut cache, mut out)
+    out
+}
+
+const COPILOT_START: str = r#""type":"session.start","data":{"context":{"cwd":"/w/demo"}}"#
+const COPILOT_ASK: str = r#""type":"user.message","data":{"content":"hello"}"#
+const COPILOT_TURN: str = r#""type":"assistant.turn_start","data":{"turnId":"0"}"#
+const COPILOT_TOOLS: str = r#""type":"assistant.message","data":{"content":"","toolRequests":[{"name":"bash"}]}"#
+const COPILOT_BASH: str = r#""type":"tool.execution_start","data":{"toolCallId":"c1","toolName":"bash","arguments":{"command":"npm test"}}"#
+const COPILOT_BASH_END: str = r#""type":"tool.execution_complete","data":{"toolCallId":"c1","success":true}"#
+const COPILOT_TURN_END: str = r#""type":"assistant.turn_end","data":{"turnId":"0"}"#
+const COPILOT_ANSWER: str = r#""type":"assistant.message","data":{"content":"ok","toolRequests":[]}"#
+
+test "copilot turn states" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("copilot")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let cache = CopilotCache.new()
+        let v = copilot_play(home, [COPILOT_START], mut cache)?
+        assert v.len() == 1 && v[0].status == .Idle && v[0].title == "Fix the menu" && v[0].project == "demo" && v[0].pid == 50
+
+        v = copilot_play(home, [COPILOT_START, COPILOT_ASK, COPILOT_TURN, COPILOT_TOOLS, COPILOT_BASH], mut cache)?
+        assert v[0].status == .Working && v[0].activity == "Running npm test" && v[0].since_ms == 1767312001000
+
+        // A step that asked for tools is not the end of the turn.
+        v = copilot_play(home, [COPILOT_ASK, COPILOT_TURN, COPILOT_TOOLS, COPILOT_BASH, COPILOT_BASH_END, COPILOT_TURN_END], mut CopilotCache.new())?
+        assert v[0].status == .Working && v[0].activity == "Thinking"
+
+        v = copilot_play(home, [COPILOT_ASK, COPILOT_TURN, COPILOT_ANSWER, COPILOT_TURN_END], mut CopilotCache.new())?
+        assert v[0].status == .Done && v[0].since_ms == 1767312003000
+
+        let question = r#""type":"tool.execution_start","data":{"toolCallId":"c2","toolName":"ask_user","arguments":{"question":"?"}}"#
+        v = copilot_play(home, [COPILOT_ASK, COPILOT_TURN, COPILOT_TOOLS, question], mut CopilotCache.new())?
+        assert v[0].status == .NeedsYou && v[0].since_ms == 1767312003000
+
+        v = copilot_play(home, [COPILOT_ASK, COPILOT_TURN, r#""type":"session.error","data":{"errorType":"query"}"#], mut CopilotCache.new())?
+        assert v[0].status == .Failed
+
+        v = copilot_play(home, [COPILOT_ASK, COPILOT_TURN, COPILOT_BASH, r#""type":"abort","data":{"reason":"user initiated"}"#], mut CopilotCache.new())?
+        assert v[0].status == .Done
+
+        v = copilot_play(home, [COPILOT_ASK, r#""type":"session.shutdown","data":{}"#], mut CopilotCache.new())?
+        assert v.is_empty()
+    }
+}
+
+test "copilot sessions without a live owner are not shown" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("copilot")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let _ = copilot_play(home, [COPILOT_ASK], mut CopilotCache.new())?
+        let out: Vec<notch.Session> = []
+        copilot_scan(home, 0, [Proc { pid: 51, ppid: 1, tty: "", command: "copilot" }], mut CopilotCache.new(), mut out)
+        assert out.is_empty()
+    }
+}

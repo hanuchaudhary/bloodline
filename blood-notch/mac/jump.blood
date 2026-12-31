@@ -1,0 +1,212 @@
+/// Brings the terminal or app that owns an agent to the front.
+namespace notch
+
+@derive(Copy, Eq, Show)
+pub enum JumpKind {
+    /// Select the iTerm2 session on `tty`.
+    ITerm
+    /// Select the Terminal.app tab on `tty`.
+    Terminal
+    /// Bring the app forward, nothing finer.
+    App
+}
+
+@derive(Eq, Show)
+pub struct JumpTarget {
+    pub kind: notch.JumpKind
+    /// Bundle path such as `/Applications/iTerm.app`.
+    pub app: str
+    /// Such as `ttys003`; empty when unknown.
+    pub tty: str
+}
+
+@derive(Eq, Show)
+pub struct JumpPlan {
+    /// Where to go. Empty when no GUI app owns the agent. Inside tmux, one entry per attached client.
+    pub targets: Vec<notch.JumpTarget> = []
+    /// The agent's tmux pane tty; empty outside tmux.
+    pub pane: str = ""
+}
+
+const JUMP_ITERM: str = r#"on run argv
+	set wanted to item 1 of argv
+	if application id "com.googlecode.iterm2" is not running then error "not running"
+	tell application id "com.googlecode.iterm2"
+		repeat with w in windows
+			repeat with t in tabs of w
+				repeat with s in sessions of t
+					if tty of s is wanted then
+						select w
+						select t
+						select s
+						activate
+						return
+					end if
+				end repeat
+			end repeat
+		end repeat
+	end tell
+	error "no such session"
+end run"#
+
+const JUMP_TERMINAL: str = r#"on run argv
+	set wanted to item 1 of argv
+	if application id "com.apple.Terminal" is not running then error "not running"
+	tell application id "com.apple.Terminal"
+		repeat with w in windows
+			repeat with t in tabs of w
+				if tty of t is wanted then
+					set selected of t to true
+					set index of w to 1
+					activate
+					return
+				end if
+			end repeat
+		end repeat
+	end tell
+	error "no such tab"
+end run"#
+
+// Arguments: iTerm2 script, Terminal script, tmux pane tty, then kind, app and tty per target.
+// The work runs in the background, so the shell itself exits at once. A refused Automation prompt
+// makes osascript fail, and `open` needs no permission.
+const JUMP_SH: str = r#"iterm=$1 terminal=$2 pane=$3
+shift 3
+go() {
+  case $1 in
+    iterm) /usr/bin/osascript -e "$iterm" "/dev/$3" && return ;;
+    terminal) /usr/bin/osascript -e "$terminal" "/dev/$3" && return ;;
+  esac
+  /usr/bin/open -a "$2"
+}
+run() {
+  if [ -z "$pane" ]; then go "$@"; return; fi
+  PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin
+  found=$(tmux list-panes -a -F '#{pane_tty} #{pane_id} #{session_id}' | grep "^/dev/$pane " | head -n 1)
+  if [ -z "$found" ]; then
+    if [ $# -eq 3 ]; then go "$@"; fi
+    return
+  fi
+  session=${found##* }
+  id=${found#* }
+  id=${id% *}
+  client=$(tmux list-clients -t "$session" -F '#{client_tty}' | head -n 1)
+  while [ $# -ge 3 ]; do
+    if [ "/dev/$3" = "$client" ]; then
+      tmux select-window -t "$id"
+      tmux select-pane -t "$id"
+      go "$1" "$2" "$3"
+      return
+    fi
+    shift 3
+  done
+}
+run "$@" >/dev/null 2>&1 &"#
+
+/// Accepts only `ttys` plus digits, since the name reaches AppleScript.
+priv fn jump_tty(tty: str) -> str {
+    if !tty.starts_with("ttys") || tty.len() < 5 || tty.len() > 12 { return "" }
+    for i in 4..tty.len() {
+        let c = tty.byte(i)
+        if c < '0' || c > '9' { return "" }
+    }
+    tty.clone()
+}
+
+priv fn jump_find(pid: u32, procs: [notch.Proc]) -> Option<u64> {
+    for i in 0..procs.len() {
+        if procs[i].pid == pid { return .Some(i) }
+    }
+    .None
+}
+
+/// Outermost bundle of an executable path, so a helper app resolves to the app that ships it.
+priv fn jump_bundle(command: str) -> str {
+    if !command.starts_with("/") { return "" }
+    let at = command.find(".app/Contents/") ?? 0
+    if at == 0 { "" } else { command[0..at + 4] }
+}
+
+priv fn jump_is_tmux(command: str) -> bool {
+    let name = project_name(command)
+    name == "tmux" || name.starts_with("tmux:")
+}
+
+/// Follows the parents of `pid`. Answers the owning app, if any, and whether the walk met tmux.
+priv fn jump_walk(pid: u32, procs: [notch.Proc]) -> (Option<notch.JumpTarget>, str, bool) {
+    let app = ""
+    let tty = ""
+    let tmux = false
+    let next = pid
+    // The step limit ends a cycle made by pid reuse between two reads of the process table.
+    for step in 0..64 {
+        if next <= 1 { break }
+        let .Some(i) = jump_find(next, procs) else { break }
+        let p = procs[i]
+        if tty.is_empty() { tty = jump_tty(p.tty) }
+        let bundle = jump_bundle(p.command)
+        // An agent binary can itself sit in a bundle outside /Applications that has no window.
+        if !bundle.is_empty() && (step > 0 || bundle.contains("/Applications/")) { app = bundle.clone() }
+        if jump_is_tmux(p.command) && p.ppid <= 1 { tmux = true }
+        next = p.ppid
+    }
+    if app.is_empty() { return (.None, tty, tmux) }
+    let kind: JumpKind = if tty.is_empty() {
+        .App
+    } else if app.ends_with("/iTerm.app") || app.ends_with("/iTerm2.app") {
+        .ITerm
+    } else if app.ends_with("/Terminal.app") {
+        .Terminal
+    } else {
+        .App
+    }
+    (.Some(JumpTarget { kind, app, tty: tty.clone() }), tty, tmux)
+}
+
+/// Works out where the agent `pid` lives, from the process table alone.
+pub fn jump_plan(pid: u32, procs: [notch.Proc]) -> notch.JumpPlan {
+    let (target, tty, tmux) = jump_walk(pid, procs)
+    if target is .Some(t) { return JumpPlan { targets: [t.clone()] } }
+    if !tmux || tty.is_empty() { return JumpPlan {} }
+    // The tmux server has no terminal of its own: the clients attached to it do.
+    let targets: Vec<JumpTarget> = []
+    for p in procs {
+        if !jump_is_tmux(p.command) || p.ppid <= 1 || jump_tty(p.tty).is_empty() { continue }
+        let (client, _, _) = jump_walk(p.pid, procs)
+        if client is .Some(t) { targets.push(t.clone()) }
+    }
+    if targets.is_empty() { JumpPlan {} } else { JumpPlan { targets, pane: tty } }
+}
+
+priv fn jump_command(plan: notch.JumpPlan) -> std.sys.Command {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", JUMP_SH, "notch-jump", JUMP_ITERM, JUMP_TERMINAL] { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, plan.pane)
+    for t in plan.targets {
+        std.sys.arg(mut cmd, match t.kind {
+            .ITerm => "iterm"
+            .Terminal => "terminal"
+            .App => "app"
+        })
+        std.sys.arg(mut cmd, t.app)
+        std.sys.arg(mut cmd, t.tty)
+    }
+    cmd
+}
+
+// The shell only forks, so waiting for it takes milliseconds and leaves no zombie behind.
+priv fn jump_run(cmd: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true
+    }
+    let _ = std.sys.spawn_io(cmd, options)?.wait()?
+}
+
+/// Brings the agent's terminal forward. Does nothing when no app owns it.
+pub fn jump_to(pid: u32, procs: [notch.Proc]) needs { std.sys.Process, std.sys.Stdio } {
+    let plan = jump_plan(pid, procs)
+    if plan.targets.is_empty() { return }
+    try { jump_run(jump_command(plan))? } catch {
+        std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("notch: cannot run $path")
+    }
+}

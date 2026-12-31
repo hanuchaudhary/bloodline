@@ -1,0 +1,34 @@
+namespace notch
+
+test "settings survive a save and a load" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("notch-prefs")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().clone()
+        assert load_settings(home) == Settings {}
+        let s = Settings { look: .Glass, codex: false }
+        save_settings(home, s)?
+        assert load_settings(home) == s
+        save_settings(home, Settings {})?
+        assert load_settings(home) == Settings {}
+        assert std.sys.Fs.list(std.path.join(home, "Library/Application Support/Notch"))?.len() == 1
+    }
+}
+
+test "odd settings files still load" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("notch-prefs")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().clone()
+        save_settings(home, Settings {})?
+        let path = settings_path(home)
+        std.sys.write_text(path, "{\"look\":\"Glass\",\"later\":[1,{\"a\":2}]}")?
+        assert load_settings(home) == Settings { look: .Glass }
+        std.sys.write_text(path, "{\"look\":")?
+        assert load_settings(home) == Settings {}
+        std.sys.write_text(path, "")?
+        assert load_settings(home) == Settings {}
+        std.sys.write_text(path, "{\"look\":\"Pink\",\"codex\":false}")?
+        assert load_settings(home) == Settings {}
+    }
+}
