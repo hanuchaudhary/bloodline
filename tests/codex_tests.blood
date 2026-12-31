@@ -144,3 +144,20 @@ test "a held lock file ties a codex thread to its process" {
         assert out.is_empty()
     }
 }
+
+test "a daemon thread belongs to the window opened just before it in the same folder" {
+    // Thread born at 0x01a2cd826172 ms.
+    let id = "01a2cd82-6172-7a02-9d89-a37bb5c2c1e7"
+    let born: u64 = 0x01a2cd826172
+    let ws: Vec<notch.CodexWindow> = [
+        CodexWindow { pid: 1, cwd: "/x/a", started_ms: born - 90000 }
+        CodexWindow { pid: 2, cwd: "/x/a", started_ms: born - 3000 }
+        CodexWindow { pid: 3, cwd: "/x/a", started_ms: born + 60000 }
+        CodexWindow { pid: 4, cwd: "/x/b", started_ms: born - 100 }
+    ]
+    assert codex_window(ws, id, "/x/a") == .Some(2)
+    assert codex_window(ws, id, "/x/b") == .Some(4)
+    assert codex_window(ws, id, "/x/c") == .None
+    let resumed: Vec<notch.CodexWindow> = [ws[2].clone()]
+    assert codex_window(resumed, id, "/x/a") == .Some(3)
+}

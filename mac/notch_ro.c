@@ -113,6 +113,13 @@ static bool script_path(int pid, char *out, size_t cap) {
     return false;
 }
 
+// Unix milliseconds when `pid` started, 0 when unknown.
+uint64_t notch_ro_started(uint32_t pid) {
+    struct proc_bsdinfo b;
+    if (proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &b, sizeof b) < (int)sizeof b) return 0;
+    return b.pbi_start_tvsec * 1000 + b.pbi_start_tvusec / 1000;
+}
+
 // Name of a terminal device, such as `ttys003`. `devname_r` may search all of /dev, so it only runs when the usual name is wrong.
 static void tty_name(dev_t dev, char *out, size_t cap) {
     char path[32];

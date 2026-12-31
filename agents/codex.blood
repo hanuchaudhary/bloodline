@@ -16,6 +16,8 @@ pub struct CodexCache {
     tracks: Vec<notch.CodexTrack> = []
     owners: Vec<notch.CodexOwner> = []
     owners_ms: u64 = 0
+    /// Codex windows whose sessions live in the shared daemon.
+    windows: Vec<notch.CodexWindow> = []
     titles_ms: u64 = 0
     titles_stamp: u64 = 0
 }
@@ -51,6 +53,14 @@ struct CodexTrack {
     children: Vec<u32> = []
 }
 
+/// A `codex` process in a terminal that owns no thread itself, because the daemon does.
+@derive(Eq, Show)
+pub struct CodexWindow {
+    pid: u32
+    cwd: str
+    started_ms: u64
+}
+
 /// Appends every live Codex session to `out`.
 pub fn codex_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.CodexCache, mut out: Vec<notch.Session>) needs { std.sys.Fs, notch.PeekSys } {
     if cache.owners_ms == 0 || now_ms >= cache.owners_ms + CODEX_OWNERS_MS || now_ms < cache.owners_ms {
@@ -62,6 +72,13 @@ pub fn codex_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.
             for path in peek_open_files(p.pid, "/.codex/") {
                 if codex_owner(path, p.pid) is .Some(o) { codex_own(mut cache.owners, o.clone()) }
             }
+        }
+        cache.windows = []
+        for p in procs {
+            if p.tty.is_empty() || notch.project_name(p.command) != "codex" { continue }
+            let owns = false
+            for o in cache.owners { if o.pid == p.pid { owns = true } }
+            if !owns { cache.windows.push(CodexWindow { pid: p.pid, cwd: peek_cwd(p.pid), started_ms: notch.PeekSys.started(p.pid) }) }
         }
     }
     let owners = cache.owners.clone()
@@ -102,7 +119,8 @@ priv fn codex_collect(home: str, now_ms: u64, procs: [notch.Proc], owners: [notc
         if cache.tracks[i].tail.modified_ms + AGENTLOG_DAY_MS < now_ms { continue }
         let pid = codex_pid(owners, cache.tracks[i].id)
         let blocked = codex_blocked(now_ms, pid, procs, mut cache.tracks[i])
-        out.push(codex_session(cache.tracks[i], pid, blocked))
+        let shown = if codex_has_tty(procs, pid) { pid } else { codex_window(cache.windows, cache.tracks[i].id, cache.tracks[i].cwd) ?? pid }
+        out.push(codex_session(cache.tracks[i], shown, blocked))
     }
 }
 
@@ -111,6 +129,41 @@ priv fn codex_pid(owners: [notch.CodexOwner], id: str) -> u32 {
         if o.id == id { return o.pid }
     }
     0
+}
+
+priv fn codex_has_tty(procs: [notch.Proc], pid: u32) -> bool {
+    for p in procs { if p.pid == pid { return !p.tty.is_empty() } }
+    false
+}
+
+/// Creation time in a version 7 UUID, `0` for anything else.
+priv fn codex_created_ms(id: str) -> u64 {
+    if id.len() != 36 || id.byte(14) != '7' { return 0 }
+    let ms: u64 = 0
+    for i in 0..13u64 {
+        if i == 8 { continue }
+        let c = id.byte(i).to_u64()
+        let d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { return 0 }
+        ms = ms * 16 + d
+    }
+    ms
+}
+
+/// The window showing thread `id`: the last one opened in its folder before the thread began. A resumed
+/// thread is older than its window, so then the newest window in the folder counts.
+pub fn codex_window(windows: [notch.CodexWindow], id: str, cwd: str) -> Option<u32> {
+    let born = codex_created_ms(id) + 2000
+    let before: Option<u64> = .None
+    let newest: Option<u64> = .None
+    for i in 0..windows.len() {
+        let w = windows[i].started_ms
+        if windows[i].cwd != cwd { continue }
+        if w <= born && (before is .None || w > windows[before ?? 0].started_ms) { before = .Some(i) }
+        if newest is .None || w > windows[newest ?? 0].started_ms { newest = .Some(i) }
+    }
+    if before is .Some(i) { return .Some(windows[i].pid) }
+    if newest is .Some(i) { return .Some(windows[i].pid) }
+    if windows.len() == 1 { .Some(windows[0].pid) } else { .None }
 }
 
 priv fn codex_session(t: notch.CodexTrack, pid: u32, blocked: bool) -> notch.Session {
