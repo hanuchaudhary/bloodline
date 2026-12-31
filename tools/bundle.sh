@@ -36,7 +36,7 @@ plutil -lint "$app/Contents/Info.plist"
 icon=build/Notch.iconset
 rm -rf "$icon"
 mkdir -p "$icon"
-osascript -l JavaScript scripts/icon.js "$icon/icon_512x512@2x.png"
+osascript -l JavaScript tools/icon.js "$icon/icon_512x512@2x.png"
 for s in 16 32 128 256 512; do
 	sips -z $s $s "$icon/icon_512x512@2x.png" --out "$icon/icon_${s}x${s}.png" >/dev/null
 done

@@ -19,6 +19,8 @@ pub extern service MacSys {
     fn reduce_motion() -> bool = "notch_mac_reduce_motion"
     fn display(mut out: [f32]) -> u32 = "notch_mac_display"
     fn place(mid: f32, top: f32) = "notch_mac_place"
+    fn logo(ix: u32, px: u32, mut out: [u8]) -> bool = "notch_mac_logo"
+    fn spinner(on: bool, still: bool, dx: f32, y: f32, size: f32) = "notch_mac_spinner"
 }
 
 /// Pointer position in global bottom-left points.
@@ -43,3 +45,17 @@ pub fn main_display() -> Option<notch.Display> needs { notch.MacSys } {
 
 /// Hangs the notch window from the screen's top edge.
 pub fn place_window(d: notch.Display) needs { notch.MacSys } { MacSys.place(d.x + d.w / 2.0, d.y + d.h) }
+
+/// The working ring of the collapsed notch, centred `dx` right of the window's middle and `y` below its top.
+pub fn show_spinner(on: bool, still: bool, dx: f32, y: f32) needs { notch.MacSys } {
+    MacSys.spinner(on, still, dx, y, 22.0)
+}
+
+/// Uploads every provider logo to `w`, in `Provider.index` order.
+pub fn load_logos(mut w: ui.Window, mut ids: [ui.ImageId; 5]) needs { notch.MacSys, ui.WindowHost } {
+    let px: u32 = 96
+    let rgba: Vec<u8> = Vec.filled(px.to_u64() * px.to_u64() * 4, 0)
+    for i in 0..5u64 {
+        if MacSys.logo(i.to_u32(), px, mut rgba) { ids[i] = w.upload_image(rgba, px.to_u64(), px.to_u64()) }
+    }
+}

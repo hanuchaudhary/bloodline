@@ -6,6 +6,7 @@ pub shareable extern service PeekSys {
     fn query(path: [u8], sql: [u8], mut out: [u8]) -> i64 = "notch_ro_query"
     fn open_files(pid: u32, part: [u8], mut out: [u8]) -> i64 = "notch_ro_open_files"
     fn cwd(pid: u32, mut out: [u8]) -> i64 = "notch_ro_cwd"
+    fn procs(mut out: [u8]) -> i64 = "notch_ro_procs"
 }
 
 const PEEK_ROWS_BYTES: u64 = 262_144

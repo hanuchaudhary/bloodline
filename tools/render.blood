@@ -23,11 +23,15 @@ priv fn shot_draw(s: Shot, mut v: ui.View<notch.Msg>) {
 priv fn shot_on(mut _s: Shot, move _m: notch.Msg, move cmds: ui.Cmds<notch.Msg>) -> ui.Cmds<notch.Msg> { move cmds }
 
 /// Draws `from` at rest, switches to `to`, and writes one PNG at each time in `at_ms`.
-priv fn shot_series(move from: Shot, move to: Shot, at_ms: [u64], paths: [str]) -> bool needs { ui.WindowHost } {
+priv fn shot_series(move from: Shot, move to: Shot, at_ms: [u64], paths: [str]) -> bool needs { ui.WindowHost, notch.MacSys } {
     let sh = ui.Window.open(from.w, from.h, "Notch", .Dark, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return false }
     let w = ui.Scene.open<notch.Msg>(512, from.w, from.h)
     let text = sh.host_text()
+    let ids: [ui.ImageId; 5] = [ui.ImageId.none(); 5]
+    load_logos(mut sh, mut ids)
+    from.ui.logos = .Some(ids)
+    to.ui.logos = .Some(ids)
     let start: u64 = 1_000_000_000
     for i in 0..4u64 {
         w.input_with(mut from, .Tick { now_ns: start + i * 1_000_000_000 }, shot_draw, shot_on)
@@ -58,7 +62,7 @@ priv fn shot_state(sessions: Vec<notch.Session>, expanded: bool) -> notch.UiStat
 }
 
 /// Draws `s` at rest through the native renderer and writes it to `path`.
-pub fn render_png(s: notch.UiState, path: str) -> bool needs { ui.WindowHost } {
+pub fn render_png(s: notch.UiState, path: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     let size = if s.expanded { expanded_size(s) } else { ui.Size { w: 360.0, h: 64.0 } }
     let a = Shot { ui: s.clone(), w: size.w, h: size.h }
     let b = Shot { ui: s.clone(), w: size.w, h: size.h }
@@ -75,7 +79,7 @@ priv fn shot_session(p: notch.Provider, id: str, title: str, status: notch.Statu
 priv const SHOT_NOW: u64 = 1_800_000_000_000
 
 /// Writes the review set into `dir`, which must exist.
-pub fn render_all(dir: str) -> bool needs { ui.WindowHost } {
+pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     let work = shot_session(.Claude, "a", "Add dark mode to settings", .Working, "Running tests", 252)
     let need = shot_session(.Codex, "b", "Fix login redirect", .NeedsYou, "Approve: npm install", 38)
     let done = shot_session(.Gemini, "c", "Write release notes", .Done, "", 720)

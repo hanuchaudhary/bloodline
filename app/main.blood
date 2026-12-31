@@ -21,6 +21,8 @@ struct App {
     hover_ns: Option<u64> = .None
     /// When the glass started to fade in.
     glass_ns: u64 = 0
+    /// When `ui.now_ms` was last read.
+    drawn_ns: u64 = 0
 }
 
 const MS: u64 = 1_000_000
@@ -40,7 +42,7 @@ fn glass_alpha(a: App, now: u64) -> f32 {
 
 /// Whether the collapsed notch shows the spinner.
 fn spinning(a: App) -> bool {
-    !a.ui.expanded && !a.calm && ears(a.ui) is .Some(e) && e.status is .Working
+    !a.ui.expanded && ears(a.ui) is .Some(e) && e.status is .Working
 }
 
 /// Fits the window to the content.
@@ -105,9 +107,9 @@ fn shell(a: App, mut sh: ui.app.Shell<Win, notch.Msg>) {
         })
     }
     sh.fd(a.feed, .Fed)
-    let live = a.ui.expanded || ears(a.ui).is_some()
-    sh.every("tick", std.time.millis(if live { 1000 } else { 5000 }), .Tick)
-    if spinning(a) { sh.every("spin", std.time.millis(33), .Spin) }
+    // Open, the times count seconds. Closed, wake only when something on screen changes.
+    let wait = if a.ui.expanded { 1000 } else { next_change_ms(a.ui) }
+    sh.at("tick", a.drawn_ns + wait * MS, .Tick)
     if a.hover_ns is .Some(at) { sh.at("hover", at, .HoverDue) }
     if a.settle_ns is .Some(at) { sh.at("settle", at, .Settle) }
 }
@@ -143,11 +145,11 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
             draw_notch(a.ui, mut v)
         } }, { mut a, move m, mut c =>
             let now = ui.WindowHost.now_ns()
+            a.drawn_ns = now
             a.ui.now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
             match move m {
                 .Fed => if feed.take() is .Some(s) { a.ui.snap = s.clone() }
                 .Snap(s) => a.ui.snap = move s
-                .Spin => a.ui.spin_ns = now
                 .Tick => {
                     look_at_mac(mut a)
                     if a.ui.expanded && !pointer_inside(a) { expand(mut a, false, now) }
@@ -193,6 +195,14 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
             fit(mut a, now)
         }) {
             place_window(a.screen)
+            let (dx, y) = ear_spot(a.ui)
+            show_spinner(spinning(a), a.calm, dx, y)
+            if a.ui.logos.is_none() {
+                let ids: [ui.ImageId; 5] = [ui.ImageId.none(); 5]
+                let _ = r.with_window(.Shape) { mut w => load_logos(mut w, mut ids) }
+                a.ui.logos = .Some(ids)
+                r.invalidate(.Shape)
+            }
             if glass_shown(a) {
                 let alpha = glass_alpha(a, ui.WindowHost.now_ns())
                 let _ = r.with_window(.Glass) { mut w =>

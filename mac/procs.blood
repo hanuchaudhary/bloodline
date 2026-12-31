@@ -1,8 +1,8 @@
-/// The process table, read with `ps`.
+/// The process table, read straight from the kernel.
 namespace notch
 
-/// Parse the output of `ps -axo pid=,ppid=,tty=,comm=`. The command is last because it may hold spaces.
-pub fn parse_ps(text: str) -> Vec<notch.Proc> {
+/// One `pid ppid tty path` line per process, with `-` for no terminal. The path is last because it may hold spaces.
+pub fn parse_procs(text: str) -> Vec<notch.Proc> {
     let out: Vec<notch.Proc> = []
     for line in text.lines() {
         if procs_row(line) is .Some(p) { out.push(p.clone()) }
@@ -10,13 +10,12 @@ pub fn parse_ps(text: str) -> Vec<notch.Proc> {
     out
 }
 
-/// Every process on this machine; empty when `ps` fails.
-pub fn list_procs() -> Vec<notch.Proc> needs { std.sys.Process } {
-    let cmd = std.sys.command("/bin/ps")
-    cmd.args = ["-axo", "pid=,ppid=,tty=,comm="]
-    cmd.timeout_ns = 2_000_000_000
-    let run: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    if run is .Some(o) { parse_ps(o.stdout) } else { [] }
+/// Every process on this machine; empty on failure. A Node or Bun program goes by its script's path.
+pub fn list_procs() -> Vec<notch.Proc> needs { notch.PeekSys } {
+    let out: Vec<u8> = Vec.filled(262_144, 0)
+    let n = notch.PeekSys.procs(mut out)
+    if n <= 0 { return [] }
+    parse_procs(std.text.from_utf8_lossy(out[0..n.to_u64()]))
 }
 
 priv fn procs_row(line: str) -> Option<notch.Proc> {
@@ -24,7 +23,7 @@ priv fn procs_row(line: str) -> Option<notch.Proc> {
     let pid = procs_u64(procs_word(line, mut at))?
     let ppid = procs_u64(procs_word(line, mut at))?
     let word = procs_word(line, mut at)
-    let tty = if word == "??" { "" } else { word.clone() }
+    let tty = if word == "-" { "" } else { word.clone() }
     let command: str = line[at..].trim().clone()
     if command.is_empty() { return .None }
     .Some(Proc { pid: pid.to_u32(), ppid: ppid.to_u32(), tty, command })

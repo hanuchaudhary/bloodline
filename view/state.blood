@@ -1,0 +1,177 @@
+/// What the notch shows, the messages it sends, and the window sizes it needs.
+namespace notch
+
+pub enum Msg {
+    /// The scanner sent bytes.
+    Fed
+    /// A pending hover has lasted long enough.
+    HoverDue
+    /// The closing animation is over, so the window can shrink.
+    Settle
+    Snap(notch.Snapshot)
+    Tick
+    Hover(bool)
+    Expand
+    Collapse
+    Open(notch.Provider, str, u32)
+    ShowSettings(bool)
+    SetLook(notch.Look)
+    ToggleProvider(notch.Provider)
+    Quit
+}
+
+pub struct UiState {
+    pub snap: notch.Snapshot = notch.Snapshot {}
+    pub settings: notch.Settings = notch.Settings {}
+    pub expanded: bool = false
+    pub settings_open: bool = false
+    pub now_ms: u64 = 0
+    pub notch_w: f32 = 185.0
+    pub notch_h: f32 = 32.0
+    pub has_notch: bool = true
+    /// Provider logos in `Provider.index` order, once the window holds them.
+    pub logos: Option<[ui.ImageId; 5]> = .None
+}
+
+/// How long a finished session keeps the ears open.
+pub const DONE_HOLD_MS: u64 = 8000
+
+pub fn provider_name(p: notch.Provider) -> str {
+    match p {
+        .Claude => "Claude"
+        .Codex => "Codex"
+        .OpenCode => "OpenCode"
+        .Copilot => "Copilot"
+        .Gemini => "Gemini"
+    }
+}
+
+pub fn status_name(s: notch.Status) -> str {
+    match s {
+        .NeedsYou => "Needs you"
+        .Working => "Working"
+        .Done => "Done"
+        .Failed => "Failed"
+        .Idle => "Idle"
+    }
+}
+
+pub fn Settings.shows(s: notch.Settings, p: notch.Provider) -> bool {
+    match p {
+        .Claude => s.claude
+        .Codex => s.codex
+        .OpenCode => s.opencode
+        .Copilot => s.copilot
+        .Gemini => s.gemini
+    }
+}
+
+/// Such as `42s`, `4m` or `1h 12m`; `brief` drops the smaller unit.
+pub fn elapsed_text(since_ms: u64, now_ms: u64, brief: bool) -> str {
+    let s = if now_ms > since_ms { (now_ms - since_ms) / 1000 } else { 0 }
+    if s < 60 { return "${s}s" }
+    let m = s / 60
+    if m < 60 { return "${m}m" }
+    let h = m / 60
+    if h < 24 {
+        let rest = m % 60
+        return if brief || rest == 0 { "${h}h" } else { "${h}h ${rest}m" }
+    }
+    "${h / 24}d"
+}
+
+/// What the ears show: the most urgent live status, how many sessions share it, and since when.
+@derive(Copy, Eq, Show)
+pub struct Ears {
+    pub provider: notch.Provider
+    pub status: notch.Status
+    pub count: u64
+    pub since_ms: u64
+}
+
+/// `None` when nothing is worth holding the ears open for.
+pub fn ears(s: notch.UiState) -> Option<notch.Ears> {
+    let best: Option<notch.Ears> = .None
+    for x in s.snap.sessions {
+        if !s.settings.shows(x.provider) || x.status is .Idle { continue }
+        if x.status is .Done && s.now_ms >= x.since_ms + DONE_HOLD_MS { continue }
+        best = match best {
+            .None => .Some(notch.Ears { provider: x.provider, status: x.status, count: 1, since_ms: x.since_ms })
+            .Some(b) => if x.status.rank() < b.status.rank() {
+                .Some(notch.Ears { provider: x.provider, status: x.status, count: 1, since_ms: x.since_ms })
+            } else if x.status == b.status {
+                .Some(notch.Ears { count: b.count + 1, since_ms: std.num.min<u64>(b.since_ms, x.since_ms), ..b })
+            } else { .Some(b) }
+        }
+    }
+    best
+}
+
+priv fn view_count(s: notch.UiState) -> u64 {
+    let n: u64 = 0
+    for x in s.snap.sessions { if s.settings.shows(x.provider) { n += 1 } }
+    n
+}
+
+priv fn view_needing(s: notch.UiState) -> u64 {
+    let n: u64 = 0
+    for x in s.snap.sessions { if x.status is .NeedsYou && s.settings.shows(x.provider) { n += 1 } }
+    n
+}
+
+priv fn view_band(s: notch.UiState) -> f32 { if s.has_notch { s.notch_h + 4.0 } else { VIEW_MARGIN } }
+
+priv fn view_list_h(n: u64) -> f32 {
+    if n == 0 { return VIEW_EMPTY }
+    let shown = std.num.min<u64>(n, VIEW_MAX_ROWS).to_f32()
+    let h = shown * VIEW_ROW + (shown - 1.0) * VIEW_GAP
+    // The fifth row is cut in half when more follow, so it is clear that the list scrolls.
+    if n > VIEW_MAX_ROWS { h - VIEW_ROW * 0.5 } else { h }
+}
+
+priv fn view_open_h(s: notch.UiState) -> f32 {
+    let inner = if s.settings_open { VIEW_FOOT + 6.0 + VIEW_SETTING * 7.0 + VIEW_CAPTION + 14.0 + 4.0 }
+        else { view_list_h(view_count(s)) + 4.0 + VIEW_FOOT }
+    view_band(s) + inner + VIEW_MARGIN
+}
+
+priv fn view_rest_w(s: notch.UiState, open_ears: f32) -> f32 {
+    if s.has_notch { s.notch_w + 2.0 * VIEW_EAR * open_ears }
+    else { 32.0 + (2.0 * VIEW_EAR + VIEW_PILL_GAP - 32.0) * open_ears }
+}
+
+/// The window that holds the shape at rest.
+pub fn collapsed_size(s: notch.UiState) -> ui.Size {
+    let e: f32 = if ears(s) is .Some(_) { 1.0 } else { 0.0 }
+    let h = if s.has_notch { s.notch_h } else { VIEW_PILL_H + VIEW_PILL_TOP }
+    ui.Size { w: view_rest_w(s, e) + 24.0, h: h + 2.0 }
+}
+
+/// The window that holds the open shape, with room for overshoot and its shadow.
+pub fn expanded_size(s: notch.UiState) -> ui.Size {
+    ui.Size { w: VIEW_W + 2.0 * VIEW_ROOM, h: view_open_h(s) + VIEW_ROOM }
+}
+
+/// The open panel without its shadow room, for the glass behind it.
+pub fn panel_size(s: notch.UiState) -> ui.Size { ui.Size { w: VIEW_W, h: view_open_h(s) } }
+
+/// Centre of the left ear: points right of the window's middle, and points below its top.
+pub fn ear_spot(s: notch.UiState) -> (f32, f32) {
+    if s.has_notch { (-(s.notch_w + VIEW_EAR) * 0.5, s.notch_h * 0.5) }
+    else { (-(VIEW_PILL_GAP + VIEW_EAR) * 0.5, VIEW_PILL_TOP + VIEW_PILL_H * 0.5) }
+}
+
+/// Milliseconds until the collapsed notch next looks different.
+pub fn next_change_ms(s: notch.UiState) -> u64 {
+    let wait: u64 = 30_000
+    for x in s.snap.sessions {
+        if !s.settings.shows(x.provider) || x.status is .Idle { continue }
+        let age = if s.now_ms > x.since_ms { s.now_ms - x.since_ms } else { 0 }
+        if x.status is .Done {
+            if age < DONE_HOLD_MS { wait = std.num.min<u64>(wait, DONE_HOLD_MS - age) }
+        }
+        if age < 60_000 { wait = std.num.min<u64>(wait, 1000 - age % 1000) }
+        else { wait = std.num.min<u64>(wait, 60_000 - age % 60_000) }
+    }
+    std.num.max<u64>(wait, 50)
+}

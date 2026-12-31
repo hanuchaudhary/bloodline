@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 
 static int64_t append(uint8_t *out, size_t cap, size_t *len, const char *text, size_t n) {
     if (n + 1 > cap - *len) return 0;
@@ -85,5 +86,57 @@ int64_t notch_ro_cwd(uint32_t pid, uint8_t *out, size_t cap) {
     size_t len = 0;
     if (proc_pidinfo((int)pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info) < (int)sizeof info) return -1;
     append(out, cap, &len, info.pvi_cdir.vip_path, strlen(info.pvi_cdir.vip_path));
+    return (int64_t)len;
+}
+
+// The script a Node or Bun process runs, such as `/opt/homebrew/bin/gemini`.
+static bool script_path(int pid, char *out, size_t cap) {
+    static _Thread_local char buf[1 << 18];
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+    size_t len = sizeof buf;
+    if (sysctl(mib, 3, buf, &len, NULL, 0) != 0 || len <= sizeof(int)) return false;
+    int argc;
+    memcpy(&argc, buf, sizeof argc);
+    char *p = buf + sizeof argc, *end = buf + len;
+    p += strnlen(p, (size_t)(end - p));             // Executable path
+    while (p < end && !*p) p++;
+    for (int i = 0; i < argc && p < end; i++) {
+        size_t n = strnlen(p, (size_t)(end - p));
+        if (i > 0 && n > 0 && p[0] != '-') {        // First argument that is not an option
+            if (n >= cap || memchr(p, '\n', n)) return false;
+            memcpy(out, p, n);
+            out[n] = 0;
+            return true;
+        }
+        p += n + 1;
+    }
+    return false;
+}
+
+// One line per process: pid, parent pid, terminal or `-`, path. Replaces running `ps`.
+int64_t notch_ro_procs(uint8_t *out, size_t cap) {
+    int n = proc_listallpids(NULL, 0);
+    if (n <= 0) return -1;
+    int room = n + 64;
+    pid_t *pids = malloc((size_t)room * sizeof *pids);
+    if (!pids) return -1;
+    n = proc_listallpids(pids, room * (int)sizeof *pids);
+    size_t len = 0;
+    for (int i = 0; i < n; i++) {
+        struct proc_bsdshortinfo s;
+        // The short form also answers for root's processes, such as the `login` above a shell.
+        if (proc_pidinfo(pids[i], PROC_PIDT_SHORTBSDINFO, 0, &s, sizeof s) < (int)sizeof s) continue;
+        char tty[32] = "-", path[PROC_PIDPATHINFO_MAXSIZE], line[sizeof path + 80];
+        struct proc_bsdinfo b;
+        if (proc_pidinfo(pids[i], PROC_PIDTBSDINFO, 0, &b, sizeof b) == (int)sizeof b && b.e_tdev != (uint32_t)-1)
+            devname_r((dev_t)b.e_tdev, S_IFCHR, tty, sizeof tty);
+        if (proc_pidpath(pids[i], path, sizeof path) <= 0) snprintf(path, sizeof path, "%s", s.pbsi_comm);
+        const char *name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        if (!strcmp(name, "node") || !strcmp(name, "bun")) script_path(pids[i], path, sizeof path);
+        int got = snprintf(line, sizeof line, "%d %u %s %s", pids[i], s.pbsi_ppid, tty[0] ? tty : "-", path);
+        if (got <= 0 || strchr(path, '\n') || !append(out, cap, &len, line, (size_t)got)) continue;
+    }
+    free(pids);
     return (int64_t)len;
 }

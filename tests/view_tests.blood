@@ -73,11 +73,11 @@ test "the gear opens settings, where look and providers change" {
     assert a.ui.settings_open
     vt_run(mut w, mut a, mut sh, 3000, 1000)
     let page = vt_panel().child("options")
-    w.input_with(mut a, .Activate { id: page.child("look").child("choice").child("items").child("Glass") }, vt_draw, vt_on)
+    w.input_with(mut a, .Activate { id: page.child("appearance").child("look").child("choice").child("items").child("Glass") }, vt_draw, vt_on)
     assert a.ui.settings.look is .Glass
-    w.input_with(mut a, .Activate { id: page.child("Codex") }, vt_draw, vt_on)
+    w.input_with(mut a, .Activate { id: page.child("agents").child("Codex").child("row") }, vt_draw, vt_on)
     assert !a.ui.settings.codex
-    w.input_with(mut a, .Activate { id: page.child("quit") }, vt_draw, vt_on)
+    w.input_with(mut a, .Activate { id: page.child("leave").child("quit") }, vt_draw, vt_on)
     assert a.log[a.log.len() - 1] is .Quit
     w.input_with(mut a, .Activate { id: page.child("head").child("back") }, vt_draw, vt_on)
     assert !a.ui.settings_open
@@ -159,7 +159,7 @@ test "without sessions the shape is exactly the notch" {
 
 test "ears show the most urgent session and let finished ones go" {
     let of = ears(vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 4000), vt_session("c", .Done, 1000)], false).ui)
-    assert of == .Some(notch.Ears { status: .Working, count: 2, since_ms: VT_NOW - 9000 })
+    assert of == .Some(notch.Ears { provider: .Codex, status: .Working, count: 2, since_ms: VT_NOW - 9000 })
     assert ears(vt_app([vt_session("c", .Done, 7999)], false).ui) is .Some(_)
     assert ears(vt_app([vt_session("c", .Done, 8000), vt_session("d", .Idle, 0)], false).ui) is .None
     let hidden = vt_app([vt_session("a", .NeedsYou, 0)], false)
@@ -174,4 +174,28 @@ test "elapsed time stays short" {
     assert elapsed_text(0, 4_350_000, true) == "1h"
     assert elapsed_text(0, 180_000_000, false) == "2d"
     assert elapsed_text(9, 1, false) == "0s"
+}
+
+test "a row's highlight fades in and out instead of jumping" {
+    let a = vt_app([vt_session("one", .Idle, 5000)], true)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    let .Some(r) = w.rect_of(vt_panel().child("agents").child("rows").child("Codex:one")) else { assert false; return }
+    w.input_with(mut a, .Move { x: r.x + 40.0, y: r.y + 10.0 }, vt_draw, vt_on)
+    vt_run(mut w, mut a, mut sh, 2010, 40)
+    assert w.wants_frame()
+    vt_run(mut w, mut a, mut sh, 2060, 1500)
+    assert !w.wants_frame()
+    w.input_with(mut a, .Move { x: 2.0, y: 200.0 }, vt_draw, vt_on)
+    vt_run(mut w, mut a, mut sh, 3570, 40)
+    assert w.wants_frame()
+}
+
+test "the closed notch wakes only when its text or ears change" {
+    assert next_change_ms(vt_app([], false).ui) == 30000
+    assert next_change_ms(vt_app([vt_session("a", .Working, 90000)], false).ui) == 30000
+    assert next_change_ms(vt_app([vt_session("a", .Working, 115000)], false).ui) == 5000
+    assert next_change_ms(vt_app([vt_session("a", .Working, 4200)], false).ui) == 800
+    assert next_change_ms(vt_app([vt_session("a", .Done, 7600)], false).ui) == 400
 }

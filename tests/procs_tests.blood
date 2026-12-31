@@ -1,14 +1,14 @@
 namespace notch
 
-test "ps rows keep commands with spaces and drop the no-terminal mark" {
-    let v = parse_ps("    1     0 ??       /sbin/launchd\n  310   200 ttys003  /opt/My Tools/codex\nnoise\n  7 1 ??\n")
+test "rows keep commands with spaces and drop the no-terminal mark" {
+    let v = parse_procs("    1     0 -       /sbin/launchd\n  310   200 ttys003  /opt/My Tools/codex\nnoise\n  7 1 -\n")
     assert v.len() == 2
     assert v[0] == Proc { pid: 1, ppid: 0, tty: "", command: "/sbin/launchd" }
     assert v[1] == Proc { pid: 310, ppid: 200, tty: "ttys003", command: "/opt/My Tools/codex" }
 }
 
 test "the live process table has rows" {
-    provide { std.sys.Host } {
+    provide { notch.PeekSys } {
         let v = list_procs()
         assert v.len() > 10
     }
