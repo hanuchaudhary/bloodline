@@ -1,0 +1,44 @@
+/// The process table, read with `ps`.
+namespace notch
+
+/// Parse the output of `ps -axo pid=,ppid=,tty=,comm=`. The command is last because it may hold spaces.
+pub fn parse_ps(text: str) -> Vec<notch.Proc> {
+    let out: Vec<notch.Proc> = []
+    for line in text.lines() {
+        if procs_row(line) is .Some(p) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Every process on this machine; empty when `ps` fails.
+pub fn list_procs() -> Vec<notch.Proc> needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/ps")
+    cmd.args = ["-axo", "pid=,ppid=,tty=,comm="]
+    cmd.timeout_ns = 2_000_000_000
+    let run: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if run is .Some(o) { parse_ps(o.stdout) } else { [] }
+}
+
+priv fn procs_row(line: str) -> Option<notch.Proc> {
+    let at: u64 = 0
+    let pid = procs_u64(procs_word(line, mut at))?
+    let ppid = procs_u64(procs_word(line, mut at))?
+    let word = procs_word(line, mut at)
+    let tty = if word == "??" { "" } else { word.clone() }
+    let command: str = line[at..].trim().clone()
+    if command.is_empty() { return .None }
+    .Some(Proc { pid: pid.to_u32(), ppid: ppid.to_u32(), tty, command })
+}
+
+priv fn procs_u64(word: str) -> Option<u64> { try std.num.parse_u64(word) }
+
+/// The next space-separated word at or after `at`, which moves past it.
+priv fn procs_word(line: str, mut at: u64) -> str {
+    while at < line.len() && line.byte(at) == ' ' { at += 1 }
+    let start = at
+    while at < line.len() && line.byte(at) != ' ' { at += 1 }
+    line[start..at]
+}
+
+/// Whether the executable's file name is `name`.
+pub fn Proc.is_named(p: notch.Proc, name: str) -> bool { notch.project_name(p.command) == name }

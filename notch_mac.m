@@ -45,3 +45,17 @@ uint32_t notch_mac_display(float *out, size_t len) {
         return notched ? 2 : 1;
     }
 }
+
+// Moves the window titled `Notch` so its top edge sits at `top`, centred on `mid`. Blood's own
+// call refuses a frame that lies wholly inside the menu bar.
+void notch_mac_place(float mid, float top) {
+    @autoreleasepool {
+        for (NSWindow *w in NSApp.windows) {
+            if (![w.title isEqualToString:@"Notch"]) continue;
+            NSRect f = w.frame;
+            NSPoint want = NSMakePoint(round(mid - f.size.width / 2), top - f.size.height);
+            if (!NSEqualPoints(f.origin, want)) [w setFrameOrigin:want];
+            return;
+        }
+    }
+}

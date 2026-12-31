@@ -18,6 +18,7 @@ pub extern service MacSys {
     fn mouse(mut out: [f32]) = "notch_mac_mouse"
     fn reduce_motion() -> bool = "notch_mac_reduce_motion"
     fn display(mut out: [f32]) -> u32 = "notch_mac_display"
+    fn place(mid: f32, top: f32) = "notch_mac_place"
 }
 
 /// Pointer position in global bottom-left points.
@@ -39,3 +40,6 @@ pub fn main_display() -> Option<notch.Display> needs { notch.MacSys } {
         x: out[0], y: out[1], w: out[2], h: out[3], notch_w: out[4], notch_h: out[5], has_notch: kind == 2
     })
 }
+
+/// Hangs the notch window from the screen's top edge.
+pub fn place_window(d: notch.Display) needs { notch.MacSys } { MacSys.place(d.x + d.w / 2.0, d.y + d.h) }

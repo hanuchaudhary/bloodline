@@ -1,0 +1,177 @@
+namespace notch
+
+priv const VT_NOW: u64 = 1_800_000_000_000
+
+priv fn vt_session(id: str, status: notch.Status, ago_ms: u64) -> notch.Session {
+    notch.Session {
+        provider: .Codex, id: id.clone(), title: "Fix ${id}", project: "p", cwd: "/x/p", status
+        activity: "Running tests", since_ms: VT_NOW - ago_ms, updated_ms: VT_NOW, pid: 7
+    }
+}
+
+priv struct VtApp { ui: notch.UiState, log: Vec<notch.Msg> = [] }
+
+priv fn vt_app(sessions: Vec<notch.Session>, expanded: bool) -> VtApp {
+    VtApp { ui: notch.UiState { snap: notch.Snapshot { sessions: sessions.clone() }, expanded, now_ms: VT_NOW } }
+}
+
+priv fn vt_draw(a: VtApp, mut v: ui.View<notch.Msg>) { draw_notch(a.ui, mut v) }
+
+priv fn vt_on(mut a: VtApp, move m: notch.Msg, move cmds: ui.Cmds<notch.Msg>) -> ui.Cmds<notch.Msg> {
+    match m {
+        .Expand => a.ui.expanded = true
+        .Collapse => a.ui.expanded = false
+        .ShowSettings(on) => a.ui.settings_open = on
+        .SetLook(l) => a.ui.settings.look = l
+        .ToggleProvider(p) => if p is .Codex { a.ui.settings.codex = !a.ui.settings.codex }
+        _ => {}
+    }
+    a.log.push(move m)
+    move cmds
+}
+
+/// Runs `ms` of frames at 100 Hz from `from_ms`.
+priv fn vt_run(mut w: ui.Scene<notch.Msg>, mut a: VtApp, mut sh: ui.FakeShell, from_ms: u64, ms: u64) {
+    for i in 0..ms / 10 + 1 {
+        w.input_with(mut a, .Tick { now_ns: (from_ms + i * 10) * 1_000_000 }, vt_draw, vt_on)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, vt_draw)
+    }
+}
+
+priv fn vt_scene(a: VtApp) -> ui.Scene<notch.Msg> {
+    let size = expanded_size(a.ui)
+    ui.Scene.open<notch.Msg>(512, size.w, size.h)
+}
+
+priv fn vt_body() -> ui.Id { ui.key("root").child("shape").child("body") }
+priv fn vt_panel() -> ui.Id { vt_body().child("mid_panel").child("panel") }
+
+test "clicking anywhere on a row opens its session" {
+    let a = vt_app([vt_session("one", .Working, 5000), vt_session("two", .Failed, 5000)], true)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    let row = vt_panel().child("agents").child("rows").child("Codex:two")
+    let .Some(r) = w.rect_of(row) else { assert false; return }
+    assert r.h >= 40.0
+    for x in [r.x + 4.0, r.x + r.w - 4.0] {
+        a.log.clear()
+        w.input_with(mut a, .Down { x, y: r.y + 4.0 }, vt_draw, vt_on)
+        w.input_with(mut a, .Up { x, y: r.y + 4.0 }, vt_draw, vt_on)
+        let hits: u64 = 0
+        for m in a.log { if m is .Open(p, id, pid) { if p is .Codex && id == "two" && pid == 7 { hits += 1 } } }
+        assert hits == 1
+    }
+}
+
+test "the gear opens settings, where look and providers change" {
+    let a = vt_app([vt_session("one", .Done, 60000)], true)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    w.input_with(mut a, .Activate { id: vt_panel().child("agents").child("foot").child("settings") }, vt_draw, vt_on)
+    assert a.ui.settings_open
+    vt_run(mut w, mut a, mut sh, 3000, 1000)
+    let page = vt_panel().child("options")
+    w.input_with(mut a, .Activate { id: page.child("look").child("choice").child("items").child("Glass") }, vt_draw, vt_on)
+    assert a.ui.settings.look is .Glass
+    w.input_with(mut a, .Activate { id: page.child("Codex") }, vt_draw, vt_on)
+    assert !a.ui.settings.codex
+    w.input_with(mut a, .Activate { id: page.child("quit") }, vt_draw, vt_on)
+    assert a.log[a.log.len() - 1] is .Quit
+    w.input_with(mut a, .Activate { id: page.child("head").child("back") }, vt_draw, vt_on)
+    assert !a.ui.settings_open
+}
+
+test "hover, click and escape reach the app" {
+    let a = vt_app([vt_session("one", .Done, 1000)], false)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    let .Some(r) = w.rect_of(vt_body()) else { assert false; return }
+    w.input_with(mut a, .Move { x: r.x + 10.0, y: 10.0 }, vt_draw, vt_on)
+    assert a.log.len() > 0 && a.log[0] is .Hover(true)
+    w.input_with(mut a, .Down { x: r.x + 10.0, y: 10.0 }, vt_draw, vt_on)
+    w.input_with(mut a, .Up { x: r.x + 10.0, y: 10.0 }, vt_draw, vt_on)
+    assert a.ui.expanded
+    w.input_with(mut a, .Move { x: 2.0, y: 200.0 }, vt_draw, vt_on)
+    vt_run(mut w, mut a, mut sh, 3000, 1000)
+    let left = false
+    for m in a.log { if m is .Hover(false) { left = true } }
+    assert left
+    w.input_with(mut a, .Key { key: ui.KeyIn.Escape }, vt_draw, vt_on)
+    assert !a.ui.expanded
+}
+
+test "no frames are asked for once still, open or closed" {
+    let a = vt_app([vt_session("ask", .NeedsYou, 1000), vt_session("bad", .Failed, 5000), vt_session("off", .Idle, 5000)], false)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    assert !w.wants_frame()
+    for (open, at) in [(true, 3000u64), (false, 6000u64)] {
+        a.ui.expanded = open
+        w.invalidate()
+        vt_run(mut w, mut a, mut sh, at, 50)
+        assert w.wants_frame()
+        vt_run(mut w, mut a, mut sh, at + 60, 2000)
+        assert !w.wants_frame()
+    }
+    // A new request pulses, then rests.
+    a.ui.snap.sessions.push(vt_session("ask2", .NeedsYou, 0))
+    w.invalidate()
+    vt_run(mut w, mut a, mut sh, 9000, 500)
+    assert w.wants_frame()
+    vt_run(mut w, mut a, mut sh, 9510, 4000)
+    assert !w.wants_frame()
+}
+
+test "a working glyph moves, except with reduced motion" {
+    let a = vt_app([vt_session("one", .Working, 1000)], true)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    assert w.wants_frame()
+    w.prefer(.Reduced)
+    w.invalidate()
+    vt_run(mut w, mut a, mut sh, 3000, 1000)
+    assert !w.wants_frame()
+}
+
+test "a collapsed working glyph leaves the frame rate to its timer" {
+    let a = vt_app([vt_session("one", .Working, 1000)], false)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    assert !w.wants_frame()
+}
+
+test "without sessions the shape is exactly the notch" {
+    let a = vt_app([], false)
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 500)
+    let .Some(r) = w.rect_of(vt_body()) else { assert false; return }
+    assert r.w == 185.0 && r.h == 32.0 && r.y == 0.0
+    let .Some(flare) = w.rect_of(ui.key("root").child("shape").child("flare_l")) else { assert false; return }
+    assert flare.w == 0.0
+}
+
+test "ears show the most urgent session and let finished ones go" {
+    let of = ears(vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 4000), vt_session("c", .Done, 1000)], false).ui)
+    assert of == .Some(notch.Ears { status: .Working, count: 2, since_ms: VT_NOW - 9000 })
+    assert ears(vt_app([vt_session("c", .Done, 7999)], false).ui) is .Some(_)
+    assert ears(vt_app([vt_session("c", .Done, 8000), vt_session("d", .Idle, 0)], false).ui) is .None
+    let hidden = vt_app([vt_session("a", .NeedsYou, 0)], false)
+    hidden.ui.settings.codex = false
+    assert ears(hidden.ui) is .None
+}
+
+test "elapsed time stays short" {
+    assert elapsed_text(0, 42_000, false) == "42s"
+    assert elapsed_text(0, 252_000, false) == "4m"
+    assert elapsed_text(0, 4_350_000, false) == "1h 12m"
+    assert elapsed_text(0, 4_350_000, true) == "1h"
+    assert elapsed_text(0, 180_000_000, false) == "2d"
+    assert elapsed_text(9, 1, false) == "0s"
+}

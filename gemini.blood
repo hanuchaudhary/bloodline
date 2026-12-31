@@ -1,0 +1,221 @@
+/// Gemini CLI sessions, read from `~/.gemini/tmp/<project>/chats/session-*.json[l]`. Format: gemini-cli
+/// v0.74.1, packages/core/src/services/chatRecording{Service,Types}.ts and config/projectRegistry.ts.
+namespace notch
+
+/// A session file older than this is not the one a running CLI has open.
+const GEMINI_STALE_MS: u64 = 43_200_000
+/// The file never says that a turn was abandoned, so silence for this long ends it.
+const GEMINI_QUIET_MS: u64 = 300_000
+const GEMINI_LEGACY_BYTES: u64 = 16_777_216
+
+/// What earlier polls learned about each recent session file.
+pub struct GeminiCache {
+    tracks: Vec<notch.GeminiTrack> = []
+}
+
+pub fn GeminiCache.new() -> notch.GeminiCache { notch.GeminiCache {} }
+
+@derive(Copy, Eq, Show)
+enum GeminiPhase { Empty, Thinking, Tool, Asking, Approval, Finished, Failed }
+
+/// State of one session file.
+pub struct GeminiTrack {
+    path: str
+    cwd: str
+    modified_ms: u64 = 0
+    seen: bool = false
+    tail: notch.LineTail = notch.LineTail {}
+    id: str = ""
+    title: str = ""
+    subagent: bool = false
+    phase: notch.GeminiPhase = .Empty
+    tool: str = ""
+    status: notch.Status = .Idle
+    since: u64 = 0
+}
+
+/// Appends one session per running Gemini CLI to `out`, taking the most recently written files.
+pub fn gemini_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.GeminiCache, mut out: Vec<notch.Session>) needs { std.sys.Fs } {
+    let pids = gemini_pids(procs)
+    if pids.is_empty() {
+        cache.tracks.clear()
+        return
+    }
+    for t in mut cache.tracks { t.seen = false }
+    gemini_files(home, now_ms, mut cache)
+    cache.tracks.retain { t => t.seen }
+    cache.tracks.sort_by { a, b => b.modified_ms.cmp(a.modified_ms) }
+    let shown: u64 = 0
+    // Files do not name their process, so a pid is known only when there is one candidate.
+    let pid = if pids.len() == 1 { pids[0] } else { 0 }
+    for t in mut cache.tracks {
+        if shown == pids.len() { break }
+        gemini_follow(mut t)
+        if t.subagent { continue }
+        out.push(gemini_session(now_ms, pid, mut t))
+        shown += 1
+    }
+}
+
+/// Gemini relaunches itself as a child process; only the outer one counts.
+priv fn gemini_pids(procs: [notch.Proc]) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for p in procs {
+        if gemini_is(p.command) { all.push(p.pid) }
+    }
+    let outer: Vec<u32> = []
+    for p in procs {
+        if gemini_is(p.command) && !all.contains(p.ppid) { outer.push(p.pid) }
+    }
+    outer
+}
+
+priv fn gemini_is(command: str) -> bool { notch.project_name(command) == "gemini" }
+
+/// Marks every recent session file as seen, adding the new ones.
+priv fn gemini_files(home: str, now_ms: u64, mut cache: notch.GeminiCache) needs { std.sys.Fs } {
+    let root = std.path.join(home, ".gemini/tmp")
+    let projects = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => [] }
+    for project in projects {
+        let dir = "$root/${project.name}"
+        let files = std.sys.Fs.list("$dir/chats") catch { std.sys.IoError { .. } => continue }
+        for f in files {
+            if !f.name.starts_with("session-") || !(f.name.ends_with(".jsonl") || f.name.ends_with(".json")) { continue }
+            let path = "$dir/chats/${f.name}"
+            let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+            let modified = notch.linetail_ms(st.modified)
+            if modified + GEMINI_STALE_MS < now_ms { continue }
+            let at: u64 = 0
+            while at < cache.tracks.len() && cache.tracks[at].path != path { at += 1 }
+            if at == cache.tracks.len() { cache.tracks.push(notch.GeminiTrack { path, cwd: gemini_cwd(dir, project.name) }) }
+            cache.tracks[at].seen = true
+            cache.tracks[at].modified_ms = modified
+        }
+    }
+}
+
+/// The CLI marks each project folder with its real path; older versions only have a hash as name.
+priv fn gemini_cwd(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let path = std.sys.Fs.read_text("$dir/.project_root") catch {
+        std.sys.IoError { .. } => name.clone()
+        std.Malformed { .. } => name.clone()
+    }
+    path.trim()
+}
+
+priv fn gemini_follow(mut t: notch.GeminiTrack) needs { std.sys.Fs } {
+    if t.path.ends_with(".json") {
+        if t.tail.started && t.tail.modified_ms == t.modified_ms { return }
+        t.tail.started = true
+        t.tail.modified_ms = t.modified_ms
+        let bytes = std.sys.Fs.read_regular_bounded(t.path, GEMINI_LEGACY_BYTES) catch { std.sys.IoError { .. } => return }
+        let _ = try gemini_record(bytes.view_of(), mut t)
+        return
+    }
+    let got = notch.linetail_read(t.path, mut t.tail) catch { std.sys.IoError { .. } => return }
+    if got.reset { t.phase = .Empty }
+    let bytes = got.bytes.view_of()
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        let _ = try gemini_record(bytes[from..i], mut t)
+        from = i + 1
+    }
+}
+
+/// One line of a `.jsonl` file, or a whole `.json` file.
+priv fn gemini_record(bytes: [u8], mut t: notch.GeminiTrack) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes)
+    if c.opt_field("$$set")? is .Some(set) { return gemini_meta(set, mut t)? }
+    if c.opt_field("$$rewindTo")?.is_some() {
+        t.phase = .Finished
+        return
+    }
+    if c.opt_field("sessionId")?.is_some() { return gemini_meta(c, mut t)? }
+    gemini_message(c, mut t)?
+}
+
+priv fn gemini_meta(record: std.json.Cursor, mut t: notch.GeminiTrack) fails { std.json.Bad } {
+    let c = record
+    while c.next_field()? is .Some(f) {
+        match f.key_str()? {
+            "sessionId" => { t.id = f.value.as_str()? }
+            "summary" => { t.title = f.value.as_str()? }
+            "kind" => { t.subagent = f.value.as_str()? == "subagent" }
+            "messages" => {
+                let messages = f.value
+                while messages.next_elem()? is .Some(m) { gemini_message(m, mut t)? }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn gemini_message(c: std.json.Cursor, mut t: notch.GeminiTrack) fails { std.json.Bad } {
+    match c.str_or("type", "")? {
+        "user" => { t.phase = .Thinking }
+        "error" => { t.phase = .Failed }
+        "gemini" => {
+            t.phase = .Finished
+            let .Some(calls) = c.opt_field("toolCalls")? else { return }
+            // Tool results go back to the model, unless the user cancelled them.
+            while calls.next_elem()? is .Some(call) {
+                match call.str_or("status", "")? {
+                    "success" | "error" => { if t.phase == .Finished { t.phase = .Thinking } }
+                    "cancelled" => {}
+                    status => {
+                        let name = call.str_or("name", "")?
+                        t.tool = notch.activity_line(name, gemini_detail(call)?)
+                        t.phase = if name == "ask_user" || name == "exit_plan_mode" { .Asking } else if status == "awaiting_approval" { .Approval } else { .Tool }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The argument that says the most about a tool call.
+priv fn gemini_detail(call: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(args) = call.opt_field("args")? else { return "" }
+    for key in ["description", "file_path", "pattern", "url", "dir_path", "command", "prompt", "agent_name"] {
+        if args.opt_field(key)? is .Some(v) {
+            if v.kind()? is .Str { return v.as_str()? }
+        }
+    }
+    ""
+}
+
+priv fn gemini_session(now_ms: u64, pid: u32, mut t: notch.GeminiTrack) -> notch.Session {
+    let quiet = t.modified_ms + GEMINI_QUIET_MS < now_ms
+    let status: notch.Status = match t.phase {
+        .Empty => .Idle
+        .Thinking => if quiet { .Done } else { .Working }
+        .Tool => .Working
+        .Asking | .Approval => .NeedsYou
+        .Finished => .Done
+        .Failed => .Failed
+    }
+    let activity = match t.phase {
+        .Thinking if !quiet => "Thinking"
+        .Tool => t.tool.clone()
+        .Asking => "Waiting for your answer"
+        .Approval => notch.activity_cut("Needs permission: ${t.tool}")
+        _ => ""
+    }
+    if t.since == 0 || status != t.status { t.since = t.modified_ms }
+    t.status = status
+    let project = notch.project_name(t.cwd)
+    notch.Session {
+        provider: .Gemini
+        id: if t.id.is_empty() { t.path.clone() } else { t.id.clone() }
+        title: if t.title.is_empty() { project.clone() } else { t.title.clone() }
+        project
+        cwd: t.cwd.clone()
+        status
+        activity
+        since_ms: t.since
+        updated_ms: t.modified_ms
+        pid
+    }
+}

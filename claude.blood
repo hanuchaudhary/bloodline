@@ -1,0 +1,281 @@
+/// Claude Code sessions, read from `~/.claude/sessions/<pid>.json` and the session transcripts.
+namespace notch
+
+const CLAUDE_SEARCH_MS: u64 = 5000
+
+/// What earlier polls learned about each live session.
+pub struct ClaudeCache {
+    tracks: Vec<notch.ClaudeTrack> = []
+}
+
+pub fn ClaudeCache.new() -> notch.ClaudeCache { notch.ClaudeCache {} }
+
+/// One tool call without a result yet.
+pub struct ClaudeCall {
+    id: str
+    name: str
+    line: str
+}
+
+/// Transcript state of one session.
+pub struct ClaudeTrack {
+    id: str
+    seen: bool = false
+    /// Transcript path; empty until found.
+    path: str = ""
+    searched_ms: u64 = 0
+    tail: notch.LineTail = notch.LineTail {}
+    title: str = ""
+    turns: bool = false
+    failed: bool = false
+    phase: str = ""
+    calls: Vec<notch.ClaudeCall> = []
+    status: notch.Status = .Idle
+    stamp: u64 = 0
+    since: u64 = 0
+}
+
+/// The fields used from one `sessions/<pid>.json`.
+struct ClaudeEntry {
+    pid: u64 = 0
+    id: str = ""
+    cwd: str = ""
+    name: str = ""
+    named_by_user: bool = false
+    kind: str = ""
+    spare: bool = false
+    status: str = ""
+    waiting_for: str = ""
+    started: u64 = 0
+    updated: u64 = 0
+    stamp: u64 = 0
+}
+
+/// Appends every live Claude Code session to `out`. Unreadable files are skipped.
+pub fn claude_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.ClaudeCache, mut out: Vec<notch.Session>) needs { std.sys.Fs } {
+    for t in mut cache.tracks { t.seen = false }
+    let dir = std.path.join(home, ".claude/sessions")
+    let files = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }
+    for f in files {
+        if !f.name.ends_with(".json") { continue }
+        let bytes = std.sys.Fs.read(std.path.join(dir, f.name)) catch { std.sys.IoError { .. } => continue }
+        let e = claude_entry(bytes) catch { std.json.Bad { .. } => continue }
+        if e.id.is_empty() || e.spare || e.kind.starts_with("daemon") { continue }
+        let pid = claude_pid(e.pid, procs)
+        if pid == 0 { continue }
+        let at = claude_track(mut cache, e.id)
+        cache.tracks[at].seen = true
+        claude_follow(home, now_ms, e, mut cache.tracks[at])
+        out.push(claude_session(now_ms, pid, e, mut cache.tracks[at]))
+    }
+    cache.tracks.retain { t => t.seen }
+}
+
+/// The live process of a session, or `0`.
+priv fn claude_pid(pid: u64, procs: [notch.Proc]) -> u32 {
+    for p in procs {
+        if p.pid.to_u64() == pid {
+            // Any other program means the pid was reused after a crash.
+            let ours = p.command.contains("claude") || p.command.contains("node") || p.command.contains("bun")
+            return if ours { p.pid } else { 0 }
+        }
+    }
+    0
+}
+
+priv fn claude_track(mut cache: notch.ClaudeCache, id: str) -> u64 {
+    for i in 0..cache.tracks.len() {
+        if cache.tracks[i].id == id { return i }
+    }
+    cache.tracks.push(notch.ClaudeTrack { id: id.clone() })
+    cache.tracks.len() - 1
+}
+
+priv fn claude_entry(bytes: [u8]) -> notch.ClaudeEntry fails { std.json.Bad } {
+    let e = notch.ClaudeEntry {}
+    let c = std.json.Cursor.new(bytes)
+    while c.next_field()? is .Some(f) {
+        match f.key_str()? {
+            "pid" => { e.pid = f.value.as_u64()? }
+            "sessionId" => { e.id = f.value.as_str()? }
+            "cwd" => { e.cwd = f.value.as_str()? }
+            "name" => { e.name = f.value.as_str()? }
+            "nameSource" => { e.named_by_user = f.value.as_str()? == "user" }
+            "kind" => { e.kind = f.value.as_str()? }
+            "spare" => { e.spare = f.value.as_bool()? }
+            "status" => { e.status = f.value.as_str()? }
+            "waitingFor" => { e.waiting_for = f.value.as_str()? }
+            "startedAt" => { e.started = f.value.as_u64()? }
+            "updatedAt" => { e.updated = f.value.as_u64()? }
+            "statusUpdatedAt" => { e.stamp = f.value.as_u64()? }
+            _ => {}
+        }
+    }
+    e
+}
+
+/// Finds the transcript if needed and applies its new lines.
+priv fn claude_follow(home: str, now_ms: u64, e: notch.ClaudeEntry, mut t: notch.ClaudeTrack) needs { std.sys.Fs } {
+    if t.path.is_empty() {
+        if t.searched_ms != 0 && now_ms < t.searched_ms + CLAUDE_SEARCH_MS { return }
+        t.searched_ms = now_ms
+        t.path = claude_find(home, e)
+        if t.path.is_empty() { return }
+    }
+    let got = notch.linetail_read(t.path, mut t.tail) catch {
+        std.sys.IoError { .. } => {
+            t.path = ""
+            return
+        }
+    }
+    if got.reset { claude_forget(mut t) }
+    if t.tail.clipped { t.turns = true }
+    let bytes = got.bytes.view_of()
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        // A malformed line keeps whatever was understood before it broke.
+        let _ = try claude_line(bytes[from..i], mut t)
+        from = i + 1
+    }
+}
+
+priv fn claude_forget(mut t: notch.ClaudeTrack) {
+    t.turns = false
+    t.failed = false
+    t.phase = ""
+    t.calls = []
+}
+
+priv fn claude_find(home: str, e: notch.ClaudeEntry) -> str needs { std.sys.Fs } {
+    let root = std.path.join(home, ".claude/projects")
+    let folder = ""
+    for ch in e.cwd.chars() {
+        let u: u32 = ch
+        let keep = (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122)
+        if keep { std.text.push_char(mut folder, ch) } else { folder.push(if u > 0xFFFF { "--" } else { "-" }) }
+    }
+    let direct = "$root/$folder/${e.id}.jsonl"
+    if std.sys.Fs.exists(direct) ?? false { return direct }
+    let dirs = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => [] }
+    for d in dirs {
+        let path = "$root/${d.name}/${e.id}.jsonl"
+        if std.sys.Fs.exists(path) ?? false { return path }
+    }
+    ""
+}
+
+priv fn claude_line(line: [u8], mut t: notch.ClaudeTrack) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(line)
+    let kind = c.str_or("type", "")?
+    match kind {
+        "ai-title" => { t.title = c.str_or("aiTitle", "")? }
+        "assistant" => {
+            if c.bool_or("isSidechain", false)? { return }
+            t.turns = true
+            t.failed = c.bool_or("isApiErrorMessage", false)?
+            claude_blocks(c.field("message")?, mut t)?
+        }
+        "user" => {
+            if c.bool_or("isSidechain", false)? || c.bool_or("isMeta", false)? { return }
+            claude_blocks(c.field("message")?, mut t)?
+        }
+        "system" => {
+            if c.str_or("subtype", "")? == "api_error" { t.phase = "Retrying after an API error" }
+        }
+        _ => {}
+    }
+}
+
+priv fn claude_blocks(message: std.json.Cursor, mut t: notch.ClaudeTrack) fails { std.json.Bad } {
+    let user = message.str_or("role", "")? == "user"
+    let content = message.field("content")?
+    if content.kind()? is .Str {
+        claude_prompt(content.as_str()?, mut t)
+        return
+    }
+    while content.next_elem()? is .Some(b) {
+        match b.str_or("type", "")? {
+            "thinking" | "redacted_thinking" => { t.phase = "Thinking" }
+            "text" => {
+                if user { claude_prompt(b.str_or("text", "")?, mut t) } else { t.phase = "Writing a reply" }
+            }
+            "tool_use" => {
+                let name = b.str_or("name", "")?
+                let line = notch.activity_line(name, claude_detail(b)?)
+                t.calls.push(notch.ClaudeCall { id: b.str_or("id", "")?, name, line })
+            }
+            "tool_result" => {
+                let id = b.str_or("tool_use_id", "")?
+                t.calls.retain { call => call.id != id }
+                t.phase = "Thinking"
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A typed prompt starts a turn; local commands and interruptions do not.
+priv fn claude_prompt(text: str, mut t: notch.ClaudeTrack) {
+    if text.starts_with("<local-command") || text.starts_with("<command-") || text.starts_with("<bash-") || text.starts_with("<system-reminder>") { return }
+    t.calls = []
+    t.failed = false
+    t.turns = true
+    t.phase = "Thinking"
+}
+
+/// The input field that says the most about a tool call.
+priv fn claude_detail(block: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(input) = block.opt_field("input")? else { return "" }
+    for key in ["description", "file_path", "notebook_path", "pattern", "url", "path", "command"] {
+        if input.opt_field(key)? is .Some(v) {
+            if v.kind()? is .Str { return v.as_str()? }
+        }
+    }
+    ""
+}
+
+priv fn claude_asks(name: str) -> bool { name == "AskUserQuestion" || name == "ExitPlanMode" }
+
+/// Joins what the CLI reports with what the transcript shows.
+priv fn claude_session(now_ms: u64, pid: u32, e: notch.ClaudeEntry, mut t: notch.ClaudeTrack) -> notch.Session {
+    let asking = t.calls.len() > 0 && claude_asks(t.calls[t.calls.len() - 1].name)
+    // The CLI also reports "waiting" when the user opened a dialog such as /config between turns.
+    let own_dialog = e.waiting_for == "dialog open" && t.calls.is_empty()
+    let status: notch.Status = match e.status {
+        "waiting" if !own_dialog => .NeedsYou
+        "busy" => if asking { .NeedsYou } else { .Working }
+        _ => if t.failed { .Failed } else if t.turns { .Done } else { .Idle }
+    }
+    let activity = match status {
+        .NeedsYou => claude_need(e.waiting_for, asking, t)
+        .Working => if t.calls.len() > 0 { t.calls[t.calls.len() - 1].line.clone() } else if t.phase.is_empty() { "Thinking" } else { t.phase.clone() }
+        _ => ""
+    }
+    let stamp = if e.stamp != 0 { e.stamp } else { e.started }
+    if stamp != t.stamp { t.since = stamp } else if status != t.status { t.since = now_ms }
+    t.stamp = stamp
+    t.status = status
+    let project = notch.project_name(e.cwd)
+    let title = if e.named_by_user && !e.name.is_empty() { e.name } else if !t.title.is_empty() { t.title } else if !e.name.is_empty() { e.name } else { project }
+    notch.Session {
+        provider: .Claude
+        id: e.id.clone()
+        title: title.clone()
+        project
+        cwd: e.cwd.clone()
+        status
+        activity
+        since_ms: t.since
+        updated_ms: std.num.max(std.num.max(e.updated, stamp), t.tail.modified_ms)
+        pid
+    }
+}
+
+priv fn claude_need(waiting_for: str, asking: bool, t: notch.ClaudeTrack) -> str {
+    if asking || waiting_for == "input needed" || waiting_for == "goal proposal" || waiting_for == "dialog open" { return "Waiting for your answer" }
+    if waiting_for == "sandbox request" { return "Needs permission: network access" }
+    // Calls that need permission run one at a time, so the oldest open one is the one asking.
+    if waiting_for == "worker request" || t.calls.is_empty() { return "Needs permission" }
+    notch.activity_cut("Needs permission: ${t.calls[0].line}")
+}

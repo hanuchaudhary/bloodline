@@ -6,6 +6,8 @@ namespace notch
 pub struct ScanCaches {
     procs: Vec<notch.Proc> = []
     procs_at_ms: u64 = 0
+    claude: notch.ClaudeCache = notch.ClaudeCache.new()
+    gemini: notch.GeminiCache = notch.GeminiCache.new()
 }
 
 priv const PROCS_EVERY_MS: u64 = 1500
@@ -13,7 +15,13 @@ priv const POLL_NS: u64 = 250_000_000
 
 /// One pass over all providers, most urgent first.
 pub fn scan_once(home: str, now_ms: u64, mut c: notch.ScanCaches) -> notch.Snapshot needs { std.sys.Fs, std.sys.Process } {
+    if now_ms >= c.procs_at_ms + PROCS_EVERY_MS || now_ms < c.procs_at_ms {
+        c.procs = list_procs()
+        c.procs_at_ms = now_ms
+    }
     let out: Vec<notch.Session> = []
+    claude_scan(home, now_ms, c.procs, mut c.claude, mut out)
+    gemini_scan(home, now_ms, c.procs, mut c.gemini, mut out)
     sort_sessions(mut out)
     notch.Snapshot { sessions: move out }
 }
