@@ -28,6 +28,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSAppleEventsUsageDescription</key><string>Notch uses this to bring the right terminal tab to the front when you click a session.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key><string>Notch uses this to show and control your earbuds.</string>
 </dict>
 </plist>
 PLIST

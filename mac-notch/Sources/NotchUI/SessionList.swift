@@ -7,6 +7,11 @@ struct SessionList: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let buds = model.buds {
+                BudsRow(model: model, buds: buds)
+                Rectangle().fill(.white.opacity(0.16)).frame(height: 0.5).padding(.horizontal, 10)
+                    .frame(height: Metrics.divider)
+            }
             let sessions = model.visibleSessions
             if sessions.isEmpty {
                 Text("No agents running")
@@ -28,7 +33,7 @@ struct SessionList: View {
                     .font(.system(size: 11))
                     .foregroundStyle(SoftStyle(look: model.settings.look))
                 Spacer()
-                IconButton(model: model, symbol: "gearshape", label: "Settings") { model.showsSettings = true }
+                IconButton(model: model, symbol: "gearshape", label: "Settings") { model.page = .settings }
             }
             .padding(.leading, 10)
             .padding(.trailing, 4)

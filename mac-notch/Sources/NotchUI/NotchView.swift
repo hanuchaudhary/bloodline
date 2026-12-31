@@ -16,6 +16,8 @@ public struct NotchView: View {
                 Panel(model: model).transition(Motion.content)
             } else if let ears = model.ears {
                 EarsView(model: model, ears: ears).transition(Motion.content)
+            } else if model.showsBudsEar {
+                BudsEar(model: model).transition(Motion.content)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -89,15 +91,32 @@ private struct EarsView: View {
     }
 }
 
+/// The earbuds in the left ear, while they connect.
+private struct BudsEar: View {
+    let model: NotchModel
+
+    var body: some View {
+        BudsGlyph(link: .connecting)
+            .frame(width: Metrics.ear)
+            .padding(.trailing, model.cameraGap + Metrics.ear)
+            .frame(height: model.restHeight)
+            .padding(.top, model.outline.top)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Earbuds connecting")
+            .accessibilityAction { model.isExpanded = true }
+    }
+}
+
 private struct Panel: View {
     let model: NotchModel
 
     var body: some View {
         ZStack(alignment: .top) {
-            if model.showsSettings {
-                SettingsPage(model: model).transition(.opacity)
-            } else {
-                SessionList(model: model).transition(.opacity)
+            switch model.page {
+            case .agents: SessionList(model: model).transition(.opacity)
+            case .settings: SettingsPage(model: model).transition(.opacity)
+            case .buds: if let buds = model.buds { BudsPage(model: model, buds: buds).transition(.opacity) }
             }
         }
         .padding(.top, model.outline.top + model.band)

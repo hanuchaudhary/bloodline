@@ -1,0 +1,60 @@
+namespace notch
+
+priv fn bc_with(command: u16, payload: [u8]) -> notch.Buds {
+    let b = notch.Buds { name: "Demo Buds" }
+    buds_apply(mut b, BudsFrame { command, payload: payload.to_vec() })
+    b
+}
+
+test "battery reports replace the buds and keep the case" {
+    let b = bc_with(0x4007, [3, 2, 84, 3, 91 | 0x80, 4, 50])
+    assert b.left == .Some(BudsCharge { level: 84 }) && b.right == .Some(BudsCharge { level: 91, charging: true })
+    assert b.lowest() == .Some(84)
+    buds_apply(mut b, BudsFrame { command: 0xE001, payload: [2, 3, 60, 2, 101] })
+    assert b.left is .None && b.right == .Some(BudsCharge { level: 60 }) && b.box == .Some(BudsCharge { level: 50 })
+    // The count promises more than there is.
+    assert bc_with(0x4007, [9, 2, 40, 3]).lowest() == .Some(40)
+}
+
+test "every noise mode survives a write and a read" {
+    for n in [BudsNoise.Off, .Transparency, .Low, .Mid, .High, .Adaptive] {
+        let b = notch.Buds { name: "Demo Buds" }
+        let .Some(w) = buds_write(mut b, .Noise(n)) else { assert false; return }
+        assert w.command == 0xF00F && w.ask == 0xC01E && b.noise == .Some(n)
+        assert bc_with(0x401E, w.payload).noise == .Some(n)
+    }
+    let b = bc_with(0x401E, [2, 3, 0, 1, 3, 0])
+    assert b.noise == .Some(.Low) && b.strength is .Low
+    buds_apply(mut b, BudsFrame { command: 0xE003, payload: [1, 7, 0] })
+    assert b.noise == .Some(.Transparency) && b.strength is .Low
+}
+
+test "the other controls survive a write and a read" {
+    let b = notch.Buds { name: "Demo Buds" }
+    for p in buds_presets() {
+        let .Some(w) = buds_write(mut b, .Preset(p)) else { assert false; return }
+        assert bc_with(0x4050, w.payload).preset == .Some(p)
+    }
+    let bass = BudsBass { on: true, level: 4 }
+    let .Some(w) = buds_write(mut b, .Bass(bass)) else { assert false; return }
+    assert w.payload == [1, 8] && bc_with(0x404E, w.payload).bass == .Some(bass)
+    let .Some(lag) = buds_write(mut b, .LowLag(false)) else { assert false; return }
+    assert lag.payload == [2, 0] && bc_with(0x4041, lag.payload).low_lag == .Some(false)
+    let .Some(ear) = buds_write(mut b, .InEar(true)) else { assert false; return }
+    assert ear.payload == [1, 1, 1] && bc_with(0x400E, ear.payload).in_ear == .Some(true)
+}
+
+test "short, unknown and foreign payloads invent nothing" {
+    let none = notch.Buds { name: "Demo Buds" }
+    let odd: Vec<(u16, Vec<u8>)> = [(0x4007, []), (0x401E, [1, 6, 0]), (0x4050, [9, 0]), (0x404E, [1]), (0x404E, [1, 90]), (0x4041, [7]), (0x400E, [1, 1]), (0x7041, [1, 0]), (0x4006, [1, 2, 3])]
+    for x in odd { assert bc_with(x.0, x.1) == none }
+}
+
+test "answers of real CMF Buds 2 at rest" {
+    assert bc_with(0x4007, [3, 2, 0x64, 3, 0x64, 4, 5]).box == .Some(notch.BudsCharge { level: 5 })
+    assert bc_with(0x401E, [1, 5, 0, 2, 1, 0]).noise == .Some(.Off)
+    assert bc_with(0x4050, [0]).preset == .Some(.Dirac)
+    assert bc_with(0x404E, [1, 0x0A]).bass == .Some(notch.BudsBass { on: true, level: 5 })
+    assert bc_with(0x4041, [2]).low_lag == .Some(false)
+    assert bc_with(0x400E, [1, 1, 0]).in_ear == .Some(false)
+}

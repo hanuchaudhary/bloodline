@@ -49,13 +49,54 @@ func shots() throws {
     try shoot("expanded_black", four)
     try shoot("expanded_glass", four) { $0.settings.look = .glass }
     try shoot("hover", four) { $0.hovered = $0.sessions[1].id }
-    try shoot("settings", four) { $0.showsSettings = true; $0.settings.hidden = [.gemini] }
-    try shoot("settings_glass", four) { $0.showsSettings = true; $0.settings.look = .glass; $0.settings.hidden = [.gemini] }
+    try shoot("settings", four) { $0.page = .settings; $0.settings.hidden = [.gemini] }
+    try shoot("settings_glass", four) { $0.page = .settings; $0.settings.look = .glass; $0.settings.hidden = [.gemini] }
     try shoot("empty", [])
     try shoot("many", (0..<8).map { session(.claude, .working, "A rather long session title that has to be cut short \($0)", "Reading", 70, id: "\($0)") })
     try shoot("collapsed_working", [four[2]], open: false)
     try shoot("collapsed_needs_you", four, open: false)
     try shoot("collapsed_none", [], open: false)
+
+    func buds(_ link: BudsState.Link = .connected, _ set: (inout BudsState) -> Void = { _ in }) -> BudsState {
+        var buds = BudsState(name: "CMF Buds 2", link: link)
+        if link == .connected {
+            (buds.left, buds.right, buds.box) = (.init(level: 82), .init(level: 76), .init(level: 64))
+            (buds.noise, buds.preset, buds.bass) = (.transparency, .pop, .init(isOn: false, level: 3))
+            (buds.lowLag, buds.inEarDetection) = (false, true)
+        }
+        set(&buds)
+        return buds
+    }
+    let two = Array(four[2...])
+    try shoot("buds_row_away", two) { $0.buds = buds(.away) }
+    try shoot("buds_row_connecting", two) { $0.buds = buds(.connecting) }
+    try shoot("buds_row_failed", two) { $0.buds = buds(.failed) }
+    try shoot("buds_row_connected", two) { $0.buds = buds() }
+    try shoot("buds_row_glass", two) { $0.buds = buds(); $0.settings.look = .glass; $0.hovered = "buds" }
+    try shoot("buds_page", []) { $0.buds = buds(); $0.page = .buds }
+    try shoot("buds_page_glass", []) { $0.buds = buds(); $0.page = .buds; $0.settings.look = .glass }
+    try shoot("buds_cancelling", []) {
+        $0.buds = buds { $0.noise = .adaptive; $0.bass = .init(isOn: true, level: 4) }
+        $0.page = .buds
+    }
+    try shoot("buds_cancelling_glass", []) {
+        $0.buds = buds { $0.noise = .mid; $0.bass = .init(isOn: true, level: 2) }
+        $0.page = .buds
+        $0.settings.look = .glass
+    }
+    try shoot("buds_waiting", []) { $0.buds = BudsState(name: "CMF Buds 2", link: .connected); $0.page = .buds }
+    try shoot("buds_unavailable", []) {
+        $0.buds = BudsState(name: "CMF Buds 2", link: .connected)
+        $0.page = .buds
+        $0.budsAreSilent = true
+    }
+    try shoot("buds_low_charging", []) {
+        $0.buds = buds { $0.left = .init(level: 12); $0.right = .init(level: 18, isCharging: true); $0.box = .init(level: 100, isCharging: true) }
+        $0.page = .buds
+    }
+    try shoot("buds_page_away", []) { $0.buds = buds(.away); $0.page = .buds }
+    try shoot("collapsed_buds", [], open: false) { $0.buds = buds(.connecting) }
+    try shoot("collapsed_buds_pill", [], open: false) { $0.buds = buds(.connecting); $0.hasNotch = false }
     try shoot("pill", [four[2]], open: false) { $0.hasNotch = false }
 }
 

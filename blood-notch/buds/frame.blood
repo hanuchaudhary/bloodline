@@ -1,0 +1,62 @@
+/// Framing of the earbuds' control channel: `55`, control, command, payload length, operation id, payload, CRC.
+namespace notch
+
+@derive(Eq, Show)
+pub struct BudsFrame {
+    pub command: u16
+    pub payload: Vec<u8>
+}
+
+priv const FRAME_HEAD: u64 = 8
+priv const FRAME_MAX: u64 = 512
+priv const FRAME_CRC: u16 = 0x20
+priv const FRAME_ERROR: u16 = 0x1F
+
+/// CRC16-Modbus.
+pub fn buds_crc(bytes: [u8]) -> u16 {
+    let crc: u16 = 0xFFFF
+    for b in bytes {
+        crc = crc ^ b.to_u16()
+        for _i in 0..8u64 { crc = if crc & 1 == 1 { (crc >> 1) ^ 0xA001 } else { crc >> 1 } }
+    }
+    crc
+}
+
+/// The bytes of one request.
+pub fn buds_request(command: u16, op: u8, payload: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([0x55, 0x60, 0x01])
+    b.push_u16_le(command)
+    b.push_u16_le(payload.len().to_u16())
+    b.push_byte(op)
+    b.push_bytes(payload)
+    b.push_u16_le(buds_crc(b.view_of()))
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn frame_u16(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
+
+/// Takes every whole frame out of `rx` and leaves an unfinished one. Skips noise, bad checksums and refusals.
+pub fn buds_frames(mut rx: Vec<u8>) -> Vec<notch.BudsFrame> {
+    let out: Vec<notch.BudsFrame> = []
+    let at: u64 = 0
+    while at < rx.len() {
+        if rx[at] != 0x55 { at += 1; continue }
+        let left = rx.len() - at
+        if left < FRAME_HEAD { break }
+        let control = frame_u16(rx, at + 1)
+        let n = frame_u16(rx, at + 5).to_u64()
+        if n > FRAME_MAX { at += 1; continue }
+        let body = FRAME_HEAD + n
+        let checked = control & FRAME_CRC != 0
+        let whole = if checked { body + 2 } else { body }
+        if left < whole { break }
+        if checked && buds_crc(rx.view_of()[at..at + body]) != frame_u16(rx, at + body) { at += 1; continue }
+        if control & FRAME_ERROR == 0 {
+            out.push(notch.BudsFrame { command: frame_u16(rx, at + 3), payload: rx.view_of()[at + FRAME_HEAD..at + body].to_vec() })
+        }
+        at += whole
+    }
+    rx = rx.view_of()[at..rx.len()].to_vec()
+    out
+}

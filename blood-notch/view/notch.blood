@@ -54,7 +54,9 @@ priv fn view_panel(s: notch.UiState, mut v: ui.View<notch.Msg>, open: f32, swell
     let rise = (1.0 - seen) * -8.0
     v.col("panel", ui.Box { w: .Fixed(VIEW_W), h: .Fixed(view_open_h(s)), pad: ui.Insets { left: VIEW_MARGIN, top: view_band(s) + rise, right: VIEW_MARGIN, bottom: 0.0 }, style: st }) { mut v =>
         let page = v.style(ui.Style { fade_enter: true, fade_exit: true })
-        if s.settings_open {
+        if view_buds_page(s) is .Some(b) {
+            v.col("buds", ui.Box { style: page }) { mut v => buds_page(s, b, mut v) }
+        } else if s.settings_open {
             v.col("options", ui.Box { style: page }) { mut v => view_settings(s, mut v) }
         } else {
             v.col("agents", ui.Box { style: page }) { mut v => view_list(s, mut v, swell) }

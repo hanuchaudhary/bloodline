@@ -1,0 +1,84 @@
+/// What the notch knows about a pair of Nothing or CMF earbuds, and what the user can ask of them.
+namespace notch
+
+@derive(Copy, Eq, Show)
+pub enum BudsLink {
+    /// Paired with this Mac, not connected.
+    Away
+    Connecting
+    Connected
+    /// The last attempt from the notch failed.
+    Failed
+}
+
+@derive(Copy, Eq, Show)
+pub struct BudsCharge {
+    /// 0 to 100.
+    pub level: u8
+    pub charging: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum BudsNoise { Off, Transparency, Low, Mid, High, Adaptive }
+
+@derive(Copy, Eq, Show)
+pub enum BudsPreset { Dirac, Rock, Electronic, Pop, Vocals, Classical, Custom }
+
+@derive(Copy, Eq, Show)
+pub struct BudsBass {
+    pub on: bool
+    /// 1 to 5.
+    pub level: u8
+}
+
+/// Every control is `None` until the earbuds report it.
+@derive(Eq, Show)
+pub struct Buds {
+    pub name: str
+    pub link: notch.BudsLink = .Away
+    pub left: Option<notch.BudsCharge> = .None
+    pub right: Option<notch.BudsCharge> = .None
+    /// Reported only while the case is open or holds a bud, so the last value stays.
+    pub box: Option<notch.BudsCharge> = .None
+    pub noise: Option<notch.BudsNoise> = .None
+    /// The cancelling strength to return to.
+    pub strength: notch.BudsNoise = .High
+    pub preset: Option<notch.BudsPreset> = .None
+    pub bass: Option<notch.BudsBass> = .None
+    pub low_lag: Option<bool> = .None
+    pub in_ear: Option<bool> = .None
+    /// The control channel never answered, often because another app holds it.
+    pub silent: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum BudsCommand {
+    Connect
+    Disconnect
+    Noise(notch.BudsNoise)
+    Preset(notch.BudsPreset)
+    Bass(notch.BudsBass)
+    LowLag(bool)
+    InEar(bool)
+}
+
+pub fn BudsNoise.cancels(n: notch.BudsNoise) -> bool { !(n is .Off) && !(n is .Transparency) }
+
+/// Whether the earbuds have reported anything.
+pub fn Buds.known(b: notch.Buds) -> bool {
+    b.left.is_some() || b.right.is_some() || b.box.is_some() || b.has_controls()
+}
+
+pub fn Buds.has_controls(b: notch.Buds) -> bool {
+    b.noise.is_some() || b.preset.is_some() || b.bass.is_some() || b.low_lag.is_some() || b.in_ear.is_some()
+}
+
+/// The emptier bud's level.
+pub fn Buds.lowest(b: notch.Buds) -> Option<u8> {
+    match (b.left, b.right) {
+        (.Some(l), .Some(r)) => .Some(std.num.min<u8>(l.level, r.level))
+        (.Some(l), .None) => .Some(l.level)
+        (.None, .Some(r)) => .Some(r.level)
+        (.None, .None) => .None
+    }
+}

@@ -16,6 +16,11 @@ enum Metrics {
     static let caption: CGFloat = 28
     static let groupGap: CGFloat = 14
     static let inset: CGFloat = 14
+    /// The line between the earbuds and the agents, with its space.
+    static let divider: CGFloat = 9
+    static let budsHeader: CGFloat = 38
+    static let battery: CGFloat = 56
+    static let budsGap: CGFloat = 8
     /// The capsule that stands in for a notch on other screens.
     static let pill = CGSize(width: 32, height: 24)
     static let pillGap: CGFloat = 6

@@ -8,11 +8,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = NotchModel()
     private let panel = NotchPanel()
     private let store = SettingsStore()
+    private let earbuds = BudsController()
+    private var buds: BudsState?
     private var scanning: Task<Void, Never>?
     private var hover: Task<Void, Never>?
     private var shrink: Task<Void, Never>?
     private var clock: Task<Void, Never>?
     private var pointerInside = false
+    /// A menu of the panel is open, and the pointer may be on it.
+    private var menuOpen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.settings = store.load()
@@ -34,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(readScreen),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         followLayout()
+        followMenus()
+        followEarbuds()
         let scanner = Scanner(adapters: [ClaudeAdapter(), CodexAdapter(), OpenCodeAdapter(), CopilotAdapter(), GeminiAdapter()])
         scanning = Task { [weak self] in
             for await sessions in scanner.snapshots() {
@@ -55,13 +61,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pointerInside = inside
         hover?.cancel()
         guard inside != model.isExpanded else { return }
+        if inside { open(after: .milliseconds(80)) } else { close(after: .milliseconds(300)) }
+    }
+
+    private func open(after delay: Duration) {
         hover = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(inside ? 80 : 300))
-            guard !Task.isCancelled, let self else { return }
-            // The window grows first, so the opening shape is never clipped.
-            if inside { place(model.expandedSize) }
-            model.isExpanded = inside
+            try? await Task.sleep(for: delay)
+            if !Task.isCancelled { self?.expand() }
         }
+    }
+
+    private func expand() {
+        // The window grows first, so the opening shape is never clipped.
+        place(model.expandedSize)
+        model.isExpanded = true
+    }
+
+    /// Closes the panel unless the pointer or a menu is on it by then.
+    private func close(after delay: Duration) {
+        hover?.cancel()
+        hover = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, !pointerInside, !menuOpen else { return }
+            model.isExpanded = false
+        }
+    }
+
+    private func followMenus() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.menuOpen = true }
+        }
+        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.menuOpen = false
+                if !self.pointerInside { self.close(after: .milliseconds(600)) }
+            }
+        }
+    }
+
+    // MARK: Earbuds
+
+    private func followEarbuds() {
+        earbuds.onChange = { [weak self] in
+            self?.buds = $0
+            self?.model.buds = $0
+        }
+        earbuds.onConnect = { [weak self] in
+            guard let self else { return }
+            model.page = .buds
+            expand()
+            if !pointerInside { close(after: .seconds(5)) }
+        }
+        model.onBudsCommand = { [weak self] command in
+            guard let self else { return }
+            earbuds.send(command)
+            // The controls moved at once; put them back if the command could not be sent.
+            model.buds = buds
+        }
+        earbuds.start()
     }
 
     private var shapeRect: NSRect {
@@ -103,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !Task.isCancelled, let self else { return }
             model.now = Self.now()
             // In case an exit event never came.
-            if pointerInside, !panel.frame.contains(NSEvent.mouseLocation) { pointer(at: nil) }
+            if pointerInside, !menuOpen, !panel.frame.contains(NSEvent.mouseLocation) { pointer(at: nil) }
         }
     }
 

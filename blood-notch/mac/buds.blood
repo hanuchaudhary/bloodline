@@ -1,0 +1,59 @@
+/// The earbuds as macOS sees them, through IOBluetooth. Main thread only.
+namespace notch
+
+pub extern service BudsSys {
+    fn start() -> i32 = "notch_buds_start"
+    fn look() = "notch_buds_look"
+    fn state(mut name: [u8]) -> u32 = "notch_buds_state"
+    fn connect() = "notch_buds_connect"
+    fn disconnect() = "notch_buds_disconnect"
+    fn open() = "notch_buds_open"
+    fn write(bytes: [u8]) -> bool = "notch_buds_write"
+    fn take(mut out: [u8]) -> u64 = "notch_buds_take"
+}
+
+/// Starts watching. Returns a descriptor that turns readable on every change, or `-1` when this process may not use
+/// Bluetooth.
+pub fn watch_buds() -> i32 needs { notch.BudsSys } { BudsSys.start() }
+
+/// Reads the list of paired devices again.
+pub fn look_for_buds() needs { notch.BudsSys } { BudsSys.look() }
+
+pub fn buds_seen() -> notch.BudsSeen needs { notch.BudsSys } {
+    let raw: Vec<u8> = Vec.filled(256, 0)
+    let s = BudsSys.state(mut raw)
+    let link: Option<notch.BudsLink> = match s & 0xFF {
+        1 => .Some(.Away)
+        2 => .Some(.Connecting)
+        3 => .Some(.Connected)
+        4 => .Some(.Failed)
+        _ => .None
+    }
+    let channel: notch.BudsChannel = match (s >> 8) & 0xFF { 1 => .Opening, 2 => .Open, _ => .Shut }
+    let name = std.text.from_utf8_lossy(raw.view_of()[0..(s >> 16).to_u64()])
+    notch.BudsSeen { name: if name.is_empty() { "Earbuds" } else { move name }, link, channel }
+}
+
+/// Bytes received since the last call.
+pub fn buds_received() -> Vec<u8> needs { notch.BudsSys } {
+    let raw: Vec<u8> = Vec.filled(4096, 0)
+    let out: Vec<u8> = []
+    while true {
+        let n = BudsSys.take(mut raw)
+        if n == 0 { break }
+        for b in raw.view_of()[0..n] { out.push(b) }
+    }
+    out
+}
+
+pub fn run_buds(acts: [notch.BudsAct]) needs { notch.BudsSys } {
+    for a in acts {
+        match a {
+            .Connect => BudsSys.connect()
+            .Disconnect => BudsSys.disconnect()
+            .Open => BudsSys.open()
+            // A failed write is never confirmed, which puts the old value back.
+            .Send(bytes) => { let _ = BudsSys.write(bytes) }
+        }
+    }
+}

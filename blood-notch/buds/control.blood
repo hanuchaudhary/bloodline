@@ -1,0 +1,222 @@
+/// Decides what to do with the earbuds: when to open the channel, what to ask, and when to give up.
+/// Pure: takes what the Mac reports and the time, and returns the actions to carry out.
+namespace notch
+
+@derive(Copy, Eq, Show)
+pub enum BudsChannel { Shut, Opening, Open }
+
+/// What the Mac reports; `link` is `None` when no such earbuds are paired.
+@derive(Eq, Show)
+pub struct BudsSeen {
+    pub name: str
+    pub link: Option<notch.BudsLink>
+    pub channel: notch.BudsChannel = .Shut
+}
+
+@derive(Eq, Show)
+pub enum BudsAct {
+    Connect
+    Disconnect
+    Open
+    Send(Vec<u8>)
+}
+
+@derive(Copy, Eq, Show)
+priv enum BudsStep {
+    /// Nothing to do until the next connection.
+    Rest
+    /// Between attempts to open the channel.
+    Wait
+    Opening
+    /// Open, collecting the first answers.
+    Asking
+    Ready
+}
+
+/// A change that the earbuds have not confirmed.
+@derive(Copy, Eq, Show)
+priv struct BudsPending { ask: u16, due_ns: u64 }
+
+pub struct BudsControl {
+    step: BudsStep = .Rest
+    due_ns: Option<u64> = .None
+    /// Attempts to open the channel since the earbuds connected.
+    tries: u64 = 0
+    asked: u64 = 0
+    /// Only what the earbuds reported, without unconfirmed changes.
+    known: Option<notch.Buds> = .None
+    pending: Vec<BudsPending> = []
+    rx: Vec<u8> = []
+    op: u8 = 0
+}
+
+priv const CTL_MS: u64 = 1_000_000
+/// Pauses before each attempt to open the channel, about 10 s in all.
+priv const CTL_WAITS: [u64; 5] = [500 * CTL_MS, 1500 * CTL_MS, 2000 * CTL_MS, 3000 * CTL_MS, 3000 * CTL_MS]
+priv const CTL_OPENING: u64 = 6000 * CTL_MS
+priv const CTL_ANSWER: u64 = 3000 * CTL_MS
+priv const CTL_CONFIRM: u64 = 2000 * CTL_MS
+
+pub fn buds_connected(b: Option<notch.Buds>) -> bool { if b is .Some(x) { x.link is .Connected } else { false } }
+
+/// When `tick` is next due.
+pub fn BudsControl.wake_ns(c: notch.BudsControl) -> Option<u64> {
+    let at = c.due_ns
+    for p in c.pending { at = .Some(if at is .Some(t) { std.num.min<u64>(t, p.due_ns) } else { p.due_ns }) }
+    at
+}
+
+priv fn ctl_send(mut c: notch.BudsControl, command: u16, payload: [u8]) -> notch.BudsAct {
+    c.op = if c.op >= 250 { 1 } else { c.op + 1 }
+    .Send(buds_request(command, c.op, payload))
+}
+
+priv fn ctl_ask(mut c: notch.BudsControl, now: u64) -> Vec<notch.BudsAct> {
+    c.step = .Asking
+    c.asked += 1
+    c.due_ns = .Some(now + CTL_ANSWER)
+    c.rx.clear()
+    let out: Vec<notch.BudsAct> = []
+    for q in buds_questions() { out.push(ctl_send(mut c, q, [])) }
+    out
+}
+
+/// The channel failed or closed: waits for another attempt, or gives up until the next connection.
+priv fn ctl_lost(mut c: notch.BudsControl, mut shown: Option<notch.Buds>, now: u64) {
+    c.pending.clear()
+    if c.tries < CTL_WAITS.len() {
+        c.step = .Wait
+        c.due_ns = .Some(now + CTL_WAITS[c.tries])
+        return
+    }
+    c.step = .Rest
+    c.due_ns = .None
+    if shown is .Some(b) {
+        let empty = notch.Buds { name: b.name.clone(), link: .Connected, silent: true }
+        c.known = .Some(empty.clone())
+        shown = .Some(move empty)
+    }
+}
+
+/// Takes in the state of the link and the channel.
+pub fn BudsControl.see(mut c: notch.BudsControl, mut shown: Option<notch.Buds>, s: notch.BudsSeen, now: u64) -> Vec<notch.BudsAct> {
+    let was = buds_connected(shown)
+    let .Some(link) = s.link else {
+        shown = .None
+        c = notch.BudsControl {}
+        return []
+    }
+    if !(link is .Connected) || !was {
+        let fresh = notch.Buds { name: s.name.clone(), link }
+        c = notch.BudsControl { known: .Some(fresh.clone()) }
+        shown = .Some(move fresh)
+        if link is .Connected {
+            c.step = .Wait
+            c.due_ns = .Some(now + CTL_WAITS[0])
+        }
+        return []
+    }
+    match s.channel {
+        .Open => if !(c.step is .Asking) && !(c.step is .Ready) {
+            c.asked = 0
+            return ctl_ask(mut c, now)
+        }
+        .Shut => if c.step is .Opening || c.step is .Asking || c.step is .Ready { ctl_lost(mut c, mut shown, now) }
+        .Opening => {}
+    }
+    []
+}
+
+/// Carries out whatever is due.
+pub fn BudsControl.tick(mut c: notch.BudsControl, mut shown: Option<notch.Buds>, now: u64) -> Vec<notch.BudsAct> {
+    for p in c.pending.clone() {
+        if now < p.due_ns { continue }
+        // Never confirmed, so show what the earbuds last said.
+        shown = c.known.clone()
+        c.pending.clear()
+        break
+    }
+    let .Some(due) = c.due_ns else { return [] }
+    if now < due { return [] }
+    c.due_ns = .None
+    match c.step {
+        .Wait => {
+            c.tries += 1
+            c.step = .Opening
+            c.due_ns = .Some(now + CTL_OPENING)
+            return [.Open]
+        }
+        .Opening => ctl_lost(mut c, mut shown, now)
+        .Asking => {
+            let heard = if c.known is .Some(b) { b.known() } else { false }
+            if !heard && c.asked < 2 { return ctl_ask(mut c, now) }
+            c.step = .Ready
+            if !heard && shown is .Some(b) { shown = .Some(notch.Buds { silent: true, ..b.clone() }) }
+        }
+        .Rest | .Ready => {}
+    }
+    []
+}
+
+/// Takes in bytes from the channel.
+pub fn BudsControl.hear(mut c: notch.BudsControl, mut shown: Option<notch.Buds>, bytes: [u8]) {
+    for b in bytes { c.rx.push(b) }
+    for f in buds_frames(mut c.rx) {
+        let ask = buds_answers(f.command)
+        let open: Vec<BudsPending> = []
+        let settled = false
+        for p in c.pending { if p.ask == ask && !settled { settled = true } else { open.push(p) } }
+        c.pending = move open
+        if c.known is .Some(b) {
+            let next = b.clone()
+            buds_apply(mut next, f)
+            c.known = .Some(move next)
+        }
+        // A later change of the same control is still on its way, so this answer is already old.
+        let about: u16 = if f.command == TELL_NOISE { ASK_NOISE } else { ask }
+        let newer = false
+        for p in c.pending { if p.ask == about { newer = true } }
+        if newer { continue }
+        if shown is .Some(b) {
+            let next = b.clone()
+            buds_apply(mut next, f)
+            if next.known() { next.silent = false }
+            shown = .Some(move next)
+        }
+    }
+}
+
+/// Carries out the user's wish: shows it at once, sends it, and reads it back.
+pub fn BudsControl.ask_for(mut c: notch.BudsControl, mut shown: Option<notch.Buds>, wish: notch.BudsCommand, now: u64) -> Vec<notch.BudsAct> {
+    if wish is .Connect { return [.Connect] }
+    if wish is .Disconnect { return [.Disconnect] }
+    if !(c.step is .Asking) && !(c.step is .Ready) { return [] }
+    let .Some(b) = shown else { return [] }
+    let next = b.clone()
+    let .Some(w) = buds_write(mut next, wish) else { return [] }
+    shown = .Some(move next)
+    c.pending.push(BudsPending { ask: w.ask, due_ns: now + CTL_CONFIRM })
+    let first = ctl_send(mut c, w.command, w.payload)
+    let second = ctl_send(mut c, w.ask, [])
+    [move first, move second]
+}
+
+/// How long the notch stays open by itself after the earbuds connect.
+pub const BUDS_HOLD_NS: u64 = 5000 * CTL_MS
+
+/// Keeps the notch open after it opened by itself.
+@derive(Copy, Eq, Show)
+pub struct BudsHold { pub until_ns: Option<u64> = .None }
+
+/// Opens for the hold, unless the pointer already keeps the notch open.
+pub fn BudsHold.start(mut h: notch.BudsHold, now: u64, pointed: bool) {
+    h.until_ns = if pointed { .None } else { .Some(now + BUDS_HOLD_NS) }
+}
+
+/// Ends the hold when it is due. Returns whether the notch should close, which the pointer over it prevents.
+pub fn BudsHold.ends(mut h: notch.BudsHold, now: u64, pointed: bool) -> bool {
+    let .Some(at) = h.until_ns else { return false }
+    if now < at { return false }
+    h.until_ns = .None
+    !pointed
+}

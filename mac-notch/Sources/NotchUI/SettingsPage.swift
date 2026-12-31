@@ -13,7 +13,7 @@ struct SettingsPage: View {
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .leading) {
-                    IconButton(model: model, symbol: "chevron.left", label: "Back") { model.showsSettings = false }
+                    IconButton(model: model, symbol: "chevron.left", label: "Back") { model.page = .agents }
                 }
                 .frame(height: Metrics.bar)
                 .padding(.bottom, 6)
@@ -65,8 +65,7 @@ struct SettingsPage: View {
     }
 
     private func agentRow(_ provider: Provider) -> some View {
-        let isOn = shows(provider)
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Logo(provider: provider)
                 .frame(width: 16, height: 16)
                 .frame(width: 24, height: 24)
@@ -74,15 +73,7 @@ struct SettingsPage: View {
                 .accessibilityHidden(true)
             Text(provider.name).accessibilityHidden(true)
             Spacer()
-            Toggle(provider.name, isOn: isOn)
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .tint(.green)
-                // AppKit greys switches in a window that is not key, which this one rarely is.
-                .background {
-                    Capsule().fill(.green).padding(0.5).opacity(isOn.wrappedValue ? 1 : 0)
-                        .animation(.easeOut(duration: 0.2), value: isOn.wrappedValue)
-                }
+            Switch(label: provider.name, isOn: shows(provider))
         }
         .padding(.horizontal, Metrics.inset)
         .frame(height: Metrics.setting)
@@ -108,7 +99,24 @@ struct SettingsPage: View {
     }
 }
 
-private struct SettingsGroup: ViewModifier {
+struct Switch: View {
+    let label: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(label, isOn: $isOn)
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .tint(.green)
+            // AppKit greys switches in a window that is not key, which this one rarely is.
+            .background {
+                Capsule().fill(.green).padding(0.5).opacity(isOn ? 1 : 0)
+                    .animation(.easeOut(duration: 0.2), value: isOn)
+            }
+    }
+}
+
+struct SettingsGroup: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {

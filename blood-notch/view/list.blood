@@ -84,6 +84,7 @@ priv fn view_summary(s: notch.UiState) -> str {
 priv fn view_list(s: notch.UiState, mut v: ui.View<notch.Msg>, swell: f32) {
     let n = view_count(s)
     let look = s.settings.look
+    if s.buds is .Some(b) { buds_row(s, b, mut v) }
     if n == 0 {
         v.col("empty", ui.Box { h: .Fixed(VIEW_EMPTY), align: .Center, justify: .Center }) { mut v =>
             let st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(view_soft(look)) })

@@ -1,0 +1,128 @@
+namespace notch
+
+priv const BT_S: u64 = 1_000_000_000
+
+priv struct BtRig { c: BudsControl = BudsControl {}, shown: Option<notch.Buds> = .None }
+
+priv fn bt_seen(link: notch.BudsLink, channel: notch.BudsChannel) -> notch.BudsSeen {
+    notch.BudsSeen { name: "Demo Buds", link: .Some(link), channel }
+}
+
+/// Connected, with the channel open and every question asked at second 1.
+priv fn bt_open() -> BtRig {
+    let r = BtRig {}
+    let _ = r.c.see(mut r.shown, bt_seen(.Connected, .Shut), 0)
+    let _ = r.c.tick(mut r.shown, BT_S)
+    let _ = r.c.see(mut r.shown, bt_seen(.Connected, .Open), BT_S)
+    r
+}
+
+priv fn bt_hear(mut r: BtRig, command: u16, payload: [u8]) {
+    r.c.hear(mut r.shown, buds_request(command, 1, payload))
+}
+
+priv fn bt_noise(r: BtRig) -> Option<notch.BudsNoise> { if r.shown is .Some(b) { b.noise } else { .None } }
+
+/// The command of a sent frame, `0` for any other action.
+priv fn bt_command(a: BudsAct) -> u16 {
+    if a is .Send(b) { b[3].to_u16() | (b[4].to_u16() << 8) } else { 0 }
+}
+
+test "idle earbuds need no wake-ups" {
+    let r = BtRig {}
+    assert r.c.see(mut r.shown, bt_seen(.Away, .Shut), 0).is_empty()
+    assert r.c.wake_ns() is .None
+    let open = bt_open()
+    bt_hear(mut open, 0x4007, [1, 2, 80])
+    let _ = open.c.tick(mut open.shown, 10 * BT_S)
+    assert open.c.wake_ns() is .None
+}
+
+test "a connection only asks, device information first" {
+    let r = BtRig {}
+    assert r.c.see(mut r.shown, bt_seen(.Connected, .Shut), 0).is_empty()
+    assert r.c.tick(mut r.shown, BT_S) == [.Open]
+    let asks = r.c.see(mut r.shown, bt_seen(.Connected, .Open), BT_S)
+    let sent: Vec<u16> = []
+    for a in asks { sent.push(bt_command(a)) }
+    assert sent == buds_questions() && sent[0] == 0xC006
+    for c in sent { assert c >> 12 == 0xC }
+}
+
+test "the channel is retried for about ten seconds, then left alone until the next connection" {
+    let r = BtRig {}
+    let _ = r.c.see(mut r.shown, bt_seen(.Connected, .Shut), 0)
+    let opens: u64 = 0
+    let now: u64 = 0
+    while r.c.wake_ns() is .Some(at) {
+        now = at
+        for a in r.c.tick(mut r.shown, now) { if a is .Open { opens += 1 } }
+        let _ = r.c.see(mut r.shown, bt_seen(.Connected, .Shut), now)
+    }
+    assert opens == 5 && now == 10 * BT_S
+    assert r.shown == .Some(notch.Buds { name: "Demo Buds", link: .Connected, silent: true })
+    let _ = r.c.see(mut r.shown, bt_seen(.Away, .Shut), now)
+    let _ = r.c.see(mut r.shown, bt_seen(.Connected, .Shut), now)
+    assert r.c.wake_ns() is .Some(_)
+}
+
+test "silence after two rounds of questions is reported, and a late answer ends it" {
+    let r = bt_open()
+    assert r.c.tick(mut r.shown, 4 * BT_S).len() == 7
+    assert r.c.tick(mut r.shown, 7 * BT_S).is_empty()
+    let .Some(b) = r.shown else { assert false; return }
+    assert b.silent && !b.known() && r.c.wake_ns() is .None
+    bt_hear(mut r, 0xE001, [1, 2, 70])
+    let .Some(late) = r.shown else { assert false; return }
+    assert !late.silent && late.lowest() == .Some(70)
+}
+
+test "a change shows at once, is read back, and is undone without an answer" {
+    let r = bt_open()
+    bt_hear(mut r, 0x401E, [1, 5, 0])
+    let acts = r.c.ask_for(mut r.shown, .Noise(.High), 5 * BT_S)
+    assert acts.len() == 2 && bt_command(acts[0]) == 0xF00F && bt_command(acts[1]) == 0xC01E
+    assert bt_noise(r) == .Some(.High)
+    let _ = r.c.tick(mut r.shown, 7 * BT_S)
+    assert bt_noise(r) == .Some(.Off)
+    let _ = r.c.ask_for(mut r.shown, .Noise(.High), 8 * BT_S)
+    bt_hear(mut r, 0x401E, [1, 1, 0])
+    let _ = r.c.tick(mut r.shown, 20 * BT_S)
+    assert bt_noise(r) == .Some(.High)
+}
+
+test "an old answer does not undo a newer change" {
+    let r = bt_open()
+    let _ = r.c.ask_for(mut r.shown, .Noise(.Low), 5 * BT_S)
+    let _ = r.c.ask_for(mut r.shown, .Noise(.Mid), 5 * BT_S)
+    bt_hear(mut r, 0x401E, [1, 3, 0])
+    assert bt_noise(r) == .Some(.Mid)
+    bt_hear(mut r, 0x401E, [1, 2, 0])
+    assert bt_noise(r) == .Some(.Mid)
+}
+
+test "operation ids run from 1 to 250" {
+    let r = bt_open()
+    let last: u8 = 7
+    for _i in 0..300u64 {
+        for a in r.c.ask_for(mut r.shown, .LowLag(true), 5 * BT_S) {
+            let .Send(b) = a else { assert false; return }
+            assert b[7] == if last == 250 { 1 } else { last + 1 }
+            last = b[7]
+        }
+    }
+}
+
+test "the notch closes five seconds after opening by itself, unless pointed at" {
+    let h = BudsHold {}
+    assert !h.ends(9 * BT_S, false)
+    h.start(BT_S, false)
+    assert h.until_ns == .Some(6 * BT_S)
+    assert !h.ends(6 * BT_S - 1, false)
+    assert h.ends(6 * BT_S, false)
+    assert !h.ends(7 * BT_S, false)
+    h.start(BT_S, false)
+    assert !h.ends(6 * BT_S, true) && h.until_ns is .None
+    h.start(BT_S, true)
+    assert h.until_ns is .None
+}

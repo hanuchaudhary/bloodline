@@ -14,6 +14,10 @@ struct App {
     screen: notch.Display
     calm: bool = false
     feed: i32 = -1
+    buds: notch.BudsControl = notch.BudsControl {}
+    /// Readable when the earbuds change; `-1` without Bluetooth.
+    buds_fd: i32 = -1
+    hold: notch.BudsHold = notch.BudsHold {}
     /// Current window size. Grows at once, shrinks after the animation.
     size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     settle_ns: Option<u64> = .None
@@ -62,7 +66,12 @@ fn expand(mut a: App, on: bool, now: u64) {
     if a.ui.expanded == on { return }
     a.ui.expanded = on
     a.settle_ns = .None
-    if on { a.glass_ns = now } else { a.ui.settings_open = false }
+    if on { a.glass_ns = now } else {
+        a.ui.settings_open = false
+        a.ui.buds_open = false
+        a.ui.buds_brief = false
+        a.hold = notch.BudsHold {}
+    }
 }
 
 fn look_at_mac(mut a: App) needs { notch.MacSys } {
@@ -83,6 +92,29 @@ fn pointer_inside(a: App) -> bool needs { notch.MacSys } {
     let mid = a.screen.x + a.screen.w / 2.0
     let top = a.screen.y + a.screen.h
     x >= mid - a.size.w / 2.0 && x <= mid + a.size.w / 2.0 && y >= top - a.size.h
+}
+
+/// Takes in what the earbuds did. A connection opens the notch, unless `quiet`.
+fn follow_buds(mut a: App, quiet: bool, now: u64) needs { notch.BudsSys, notch.MacSys } {
+    if a.buds_fd < 0 { return }
+    let was = buds_connected(a.ui.buds)
+    // Bytes first: reading them also clears the wake-up.
+    let bytes = buds_received()
+    run_buds(a.buds.see(mut a.ui.buds, buds_seen(), now))
+    if !bytes.is_empty() { a.buds.hear(mut a.ui.buds, bytes) }
+    let is = buds_connected(a.ui.buds)
+    if !is { a.ui.buds_open = false }
+    if was || !is || quiet { return }
+    let pointed = a.ui.expanded && pointer_inside(a)
+    expand(mut a, true, now)
+    a.ui.settings_open = false
+    a.ui.buds_open = true
+    a.ui.buds_brief = !pointed
+    a.hold.start(now, pointed)
+    if !pointed {
+        a.hover = false
+        a.hover_ns = .None
+    }
 }
 
 fn shell(a: App, mut sh: ui.app.Shell<Win, notch.Msg>) {
@@ -107,6 +139,9 @@ fn shell(a: App, mut sh: ui.app.Shell<Win, notch.Msg>) {
         })
     }
     sh.fd(a.feed, .Fed)
+    if a.buds_fd >= 0 { sh.fd(a.buds_fd, .BudsFed) }
+    if a.buds.wake_ns() is .Some(at) { sh.at("buds", at, .BudsDue) }
+    if a.hold.until_ns is .Some(at) { sh.at("hold", at, .HoldDue) }
     // Open, the times count seconds. Closed, wake only when something on screen changes.
     let wait = if a.ui.expanded { 1000 } else { next_change_ms(a.ui) }
     sh.at("tick", a.drawn_ns + wait * MS, .Tick)
@@ -115,7 +150,7 @@ fn shell(a: App, mut sh: ui.app.Shell<Win, notch.Msg>) {
 }
 
 pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, std.sys.Threads.Live, ui.WindowHost, notch.MacSys, notch.PeekSys } {
+    provide { std.sys.Host, std.os.Libc, std.sys.Threads.Live, ui.WindowHost, notch.MacSys, notch.PeekSys, notch.BudsSys } {
         let home = std.sys.Env.var("HOME") ?? "/"
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--scan-once" {
@@ -138,6 +173,8 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
         }
         look_at_mac(mut a)
         a.ui.now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+        a.buds_fd = watch_buds()
+        follow_buds(mut a, true, ui.WindowHost.now_ns())
         fit(mut a, ui.WindowHost.now_ns())
         while r.next(mut a, shell, { id, a, mut v => if id is .Shape {
             // Between the resize and the present, so no frame shows the window off centre.
@@ -148,6 +185,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
         } }, { mut a, move m, mut c =>
             let now = ui.WindowHost.now_ns()
             a.drawn_ns = now
+            let was_open = a.ui.expanded
             a.ui.now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
             match move m {
                 .Fed => if feed.take() is .Some(s) { a.ui.snap = s.clone() }
@@ -162,6 +200,10 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                 }
                 .Hover(on) => if on != a.hover {
                     a.hover = on
+                    if on {
+                        a.hold = notch.BudsHold {}
+                        a.ui.buds_brief = false
+                    }
                     a.hover_ns = if on == a.ui.expanded { .None } else {
                         .Some(now + if on { OPEN_AFTER } else { CLOSE_AFTER })
                     }
@@ -196,7 +238,27 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                     }
                     keep(home, a.ui.settings)
                 }
+                .BudsFed => follow_buds(mut a, false, now)
+                .BudsDue => run_buds(a.buds.tick(mut a.ui.buds, now))
+                .HoldDue => {
+                    let pointed = pointer_inside(a)
+                    if a.hold.ends(now, pointed) { expand(mut a, false, now) }
+                    else if pointed {
+                        a.hover = true
+                        a.ui.buds_brief = false
+                    }
+                }
+                .ShowBuds(on) => {
+                    a.ui.buds_open = on
+                    a.ui.buds_brief = false
+                }
+                .BudsDo(wish) => run_buds(a.buds.ask_for(mut a.ui.buds, wish, now))
                 .Quit => c.quit()
+            }
+            if a.ui.expanded && !was_open && a.buds_fd >= 0 {
+                // Earbuds may have been paired or removed since.
+                look_for_buds()
+                follow_buds(mut a, true, now)
             }
             fit(mut a, now)
         }) {

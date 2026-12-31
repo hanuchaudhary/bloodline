@@ -14,11 +14,19 @@ import SwiftUI
     public var settings = Settings()
     public var isExpanded = false {
         didSet {
-            if !isExpanded { showsSettings = false }
+            if !isExpanded { page = .agents }
         }
     }
-    public var showsSettings = false {
+
+    public enum Page { case agents, settings, buds }
+
+    /// What the open panel shows. Closing it goes back to the agents.
+    public var page = Page.agents {
         didSet { hovered = nil }
+    }
+    /// The paired earbuds, or `nil` when there are none.
+    public var buds: BudsState? {
+        didSet { budsChanged(from: oldValue) }
     }
     /// Unix milliseconds.
     public var now = 0
@@ -28,17 +36,42 @@ import SwiftUI
     @ObservationIgnored public var onOpen: (Session) -> Void = { _ in }
     @ObservationIgnored public var onSettingsChange: (Settings) -> Void = { _ in }
     @ObservationIgnored public var onQuit: () -> Void = {}
+    @ObservationIgnored public var onBudsCommand: (BudsCommand) -> Void = { _ in }
 
     /// The control under the pointer.
     var hovered: String?
     /// Goes up when another session starts to need the user.
     private(set) var calls = 0
+    /// The earbuds are connected but told nothing in time.
+    var budsAreSilent = false
+    /// The strength that noise cancelling returns to.
+    @ObservationIgnored var strength = BudsState.Noise.high
+    @ObservationIgnored private var budsTimeout: Task<Void, Never>?
 
     public init() {}
 
     public var visibleSessions: [Session] { sessions.filter { !settings.hidden.contains($0.provider) } }
 
+    private func budsChanged(from old: BudsState?) {
+        if buds == nil, page == .buds { page = .agents }
+        if let noise = buds?.noise, noise.isCancelling { strength = noise }
+        guard buds?.link != old?.link else { return }
+        budsTimeout?.cancel()
+        budsAreSilent = false
+        guard buds?.link == .connected else { return }
+        budsTimeout = Task { [weak self] in
+            try? await Task.sleep(for: Self.budsPatience)
+            if !Task.isCancelled { self?.budsAreSilent = true }
+        }
+    }
+
+    /// A little longer than the app keeps trying to reach the earbuds' controls.
+    private static let budsPatience = Duration.seconds(12)
+
     // MARK: Closed notch
+
+    /// The earbuds take the left ear only when no agent needs it.
+    var showsBudsEar: Bool { ears == nil && buds?.link == .connecting }
 
     /// The most urgent status, the first session's provider with it, how many share it, and since when.
     public struct Ears: Equatable, Sendable {
@@ -132,7 +165,12 @@ import SwiftUI
     private var panelHeight: CGFloat {
         let settingsHeight = Metrics.bar + 6 + Metrics.setting * CGFloat(Provider.allCases.count + 2)
             + Metrics.caption + Metrics.groupGap + 4
-        return band + (showsSettings ? settingsHeight : listHeight + 4 + Metrics.bar) + Metrics.margin
+        let height = switch page {
+        case .agents: (buds == nil ? 0 : Metrics.row + Metrics.divider) + listHeight + 4 + Metrics.bar
+        case .settings: settingsHeight
+        case .buds: budsHeight
+        }
+        return band + height + Metrics.margin
     }
 
     var outline: NotchShape { outline(expanded: isExpanded) }
@@ -141,7 +179,7 @@ import SwiftUI
         if expanded {
             return NotchShape(width: Metrics.panelWidth, height: panelHeight, radius: 24, flare: hasNotch ? 12 : 0, isPill: !hasNotch)
         }
-        let hasEars = ears != nil
+        let hasEars = ears != nil || showsBudsEar
         let bare = hasNotch ? notchSize.width : Metrics.pill.width
         return NotchShape(
             width: hasEars ? cameraGap + 2 * Metrics.ear : bare, height: restHeight,

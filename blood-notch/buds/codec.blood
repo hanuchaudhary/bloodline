@@ -1,0 +1,124 @@
+/// Meaning of the control channel's commands and payloads.
+namespace notch
+
+priv const ASK_INFO: u16 = 0xC006
+priv const ASK_BATTERY: u16 = 0xC007
+priv const ASK_NOISE: u16 = 0xC01E
+priv const ASK_PRESET: u16 = 0xC050
+priv const ASK_BASS: u16 = 0xC04E
+priv const ASK_LOW_LAG: u16 = 0xC041
+priv const ASK_IN_EAR: u16 = 0xC00E
+priv const TELL_BATTERY: u16 = 0xE001
+priv const TELL_NOISE: u16 = 0xE003
+
+/// Everything to ask once the channel opens, in order.
+pub fn buds_questions() -> Vec<u16> {
+    [ASK_INFO, ASK_BATTERY, ASK_NOISE, ASK_PRESET, ASK_BASS, ASK_LOW_LAG, ASK_IN_EAR]
+}
+
+/// The question that `command` answers, `0` for anything else.
+pub fn buds_answers(command: u16) -> u16 { if command >> 12 == 4 { command | 0x8000 } else { 0 } }
+
+priv fn codec_noise(value: u8) -> Option<notch.BudsNoise> {
+    match value {
+        1 => .Some(.High)
+        2 => .Some(.Mid)
+        3 => .Some(.Low)
+        4 => .Some(.Adaptive)
+        5 => .Some(.Off)
+        7 => .Some(.Transparency)
+        _ => .None
+    }
+}
+
+priv fn codec_noise_byte(n: notch.BudsNoise) -> u8 {
+    match n { .High => 1, .Mid => 2, .Low => 3, .Adaptive => 4, .Off => 5, .Transparency => 7 }
+}
+
+pub fn buds_presets() -> [notch.BudsPreset; 7] { [.Dirac, .Rock, .Electronic, .Pop, .Vocals, .Classical, .Custom] }
+
+priv fn codec_battery(mut b: notch.Buds, p: [u8]) {
+    if p.is_empty() { return }
+    b.left = .None
+    b.right = .None
+    for i in 0..std.num.min<u64>(p[0].to_u64(), (p.len() - 1) / 2) {
+        let raw = p[2 + i * 2]
+        let level = raw & 0x7F
+        if level > 100 { continue }
+        let charge: Option<notch.BudsCharge> = .Some(notch.BudsCharge { level, charging: raw & 0x80 != 0 })
+        match p[1 + i * 2] {
+            2 => b.left = charge
+            3 => b.right = charge
+            4 => b.box = charge
+            _ => {}
+        }
+    }
+}
+
+/// Folds an answer or an unasked report into `b`. Unknown commands and values change nothing.
+pub fn buds_apply(mut b: notch.Buds, f: notch.BudsFrame) {
+    let p = f.payload.view_of()
+    let about = match f.command {
+        TELL_BATTERY => ASK_BATTERY
+        TELL_NOISE => ASK_NOISE
+        c => buds_answers(c)
+    }
+    if about == ASK_BATTERY { codec_battery(mut b, p) }
+    else if about == ASK_NOISE {
+        for i in 0..p.len() / 3 {
+            if p[i * 3] != 1 { continue }
+            if codec_noise(p[i * 3 + 1]) is .Some(n) {
+                b.noise = .Some(n)
+                if n.cancels() { b.strength = n }
+            }
+        }
+    }
+    else if about == ASK_PRESET && p.len() >= 1 {
+        b.preset = if p[0] <= 6 { .Some(buds_presets()[p[0].to_u64()]) } else { .None }
+    }
+    else if about == ASK_BASS && p.len() >= 2 {
+        let level = p[1] / 2
+        b.bass = if level <= 5 { .Some(notch.BudsBass { on: p[0] == 1, level: std.num.max<u8>(level, 1) }) } else { .None }
+    }
+    else if about == ASK_LOW_LAG && p.len() >= 1 {
+        b.low_lag = if p[0] == 1 { .Some(true) } else if p[0] == 2 { .Some(false) } else { .None }
+    }
+    else if about == ASK_IN_EAR && p.len() >= 3 { b.in_ear = .Some(p[2] == 1) }
+}
+
+/// One change: what to send, and the question that reads it back.
+@derive(Eq, Show)
+pub struct BudsWrite {
+    pub command: u16
+    pub payload: Vec<u8>
+    pub ask: u16
+}
+
+/// Shows `c` in `b` at once and returns how to send it; `None` for connecting and disconnecting.
+pub fn buds_write(mut b: notch.Buds, c: notch.BudsCommand) -> Option<notch.BudsWrite> {
+    match c {
+        .Connect | .Disconnect => .None
+        .Noise(n) => {
+            b.noise = .Some(n)
+            if n.cancels() { b.strength = n }
+            .Some(notch.BudsWrite { command: 0xF00F, payload: [1, codec_noise_byte(n), 0], ask: ASK_NOISE })
+        }
+        .Preset(p) => {
+            b.preset = .Some(p)
+            let id: u8 = match p { .Dirac => 0, .Rock => 1, .Electronic => 2, .Pop => 3, .Vocals => 4, .Classical => 5, .Custom => 6 }
+            .Some(notch.BudsWrite { command: 0xF01D, payload: [id, 0], ask: ASK_PRESET })
+        }
+        .Bass(x) => {
+            b.bass = .Some(x)
+            .Some(notch.BudsWrite { command: 0xF051, payload: [if x.on { 1 } else { 0 }, x.level * 2], ask: ASK_BASS })
+        }
+        .LowLag(on) => {
+            b.low_lag = .Some(on)
+            .Some(notch.BudsWrite { command: 0xF040, payload: [if on { 1 } else { 2 }, 0], ask: ASK_LOW_LAG })
+        }
+        .InEar(on) => {
+            b.in_ear = .Some(on)
+            .Some(notch.BudsWrite { command: 0xF004, payload: [1, 1, if on { 1 } else { 0 }], ask: ASK_IN_EAR })
+        }
+    }
+}

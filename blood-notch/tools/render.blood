@@ -78,6 +78,15 @@ priv fn shot_session(p: notch.Provider, id: str, title: str, status: notch.Statu
 
 priv const SHOT_NOW: u64 = 1_800_000_000_000
 
+priv fn shot_buds(b: notch.Buds, page: bool, brief: bool, look: notch.Look, path: str) -> bool needs { ui.WindowHost, notch.MacSys } {
+    let s = shot_state([shot_session(.Claude, "a", "Add dark mode to settings", .Working, "Running tests", 252)], true)
+    s.buds = .Some(b.clone())
+    s.buds_open = page
+    s.buds_brief = brief
+    s.settings.look = look
+    render_png(s, path)
+}
+
 /// Writes the review set into `dir`, which must exist.
 pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     let work = shot_session(.Claude, "a", "Add dark mode to settings", .Working, "Running tests", 252)
@@ -98,6 +107,23 @@ pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     options.settings.gemini = false
     ok = render_png(options, "${dir}/settings.png") && ok
     ok = render_png(shot_state([], true), "${dir}/empty.png") && ok
+    let buds = notch.Buds {
+        name: "CMF Buds 2", link: .Connected, left: .Some(notch.BudsCharge { level: 84 })
+        right: .Some(notch.BudsCharge { level: 18 }), box: .Some(notch.BudsCharge { level: 62, charging: true })
+        noise: .Some(.High), preset: .Some(.Pop), bass: .Some(notch.BudsBass { on: true, level: 3 })
+        low_lag: .Some(false), in_ear: .Some(true)
+    }
+    ok = shot_buds(buds, true, false, .Black, "${dir}/buds_page.png") && ok
+    ok = shot_buds(buds, true, false, .Glass, "${dir}/buds_page_glass.png") && ok
+    ok = shot_buds(buds, true, true, .Black, "${dir}/buds_brief.png") && ok
+    ok = shot_buds(buds, false, false, .Black, "${dir}/buds_row.png") && ok
+    let plain = notch.Buds { noise: .Some(.Off), box: .None, bass: .Some(notch.BudsBass { on: false, level: 1 }), ..buds.clone() }
+    ok = shot_buds(plain, true, false, .Black, "${dir}/buds_plain.png") && ok
+    for (link, name) in [(notch.BudsLink.Away, "away"), (.Connecting, "connecting"), (.Failed, "failed")] {
+        ok = shot_buds(notch.Buds { name: "CMF Buds 2", link }, false, false, .Black, "${dir}/buds_${name}.png") && ok
+    }
+    ok = shot_buds(notch.Buds { name: "CMF Buds 2", link: .Connected }, true, true, .Black, "${dir}/buds_loading.png") && ok
+    ok = shot_buds(notch.Buds { name: "CMF Buds 2", link: .Connected, silent: true }, true, false, .Black, "${dir}/buds_silent.png") && ok
     let long: Vec<notch.Session> = [
         shot_session(.Claude, "f", "Investigate why the nightly integration build fails on arm64 runners", .Working, "Editing packages/server/src/middleware/authentication/session_store.ts", 86000)
         shot_session(.Codex, "g", "Überprüfung der Zahlungsabwicklung für internationale Kundinnen", .NeedsYou, "", 61)

@@ -30,6 +30,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 	<key>LSMinimumSystemVersion</key><string>26.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSBluetoothAlwaysUsageDescription</key><string>Notch uses this to show and control your earbuds.</string>
 	<key>NSAppleEventsUsageDescription</key><string>Notch uses this to bring the right terminal tab to the front when you click a session.</string>
 </dict>
 </plist>

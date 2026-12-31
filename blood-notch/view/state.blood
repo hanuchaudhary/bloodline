@@ -17,6 +17,14 @@ pub enum Msg {
     ShowSettings(bool)
     SetLook(notch.Look)
     ToggleProvider(notch.Provider)
+    /// The earbuds changed or sent bytes.
+    BudsFed
+    /// A step in talking to the earbuds is due.
+    BudsDue
+    /// The notch has been open by itself for long enough.
+    HoldDue
+    ShowBuds(bool)
+    BudsDo(notch.BudsCommand)
     Quit
 }
 
@@ -25,6 +33,11 @@ pub struct UiState {
     pub settings: notch.Settings = notch.Settings {}
     pub expanded: bool = false
     pub settings_open: bool = false
+    /// Paired earbuds, connected or not.
+    pub buds: Option<notch.Buds> = .None
+    pub buds_open: bool = false
+    /// The earbuds page opened by itself, so it shows only the essentials until the pointer comes.
+    pub buds_brief: bool = false
     pub now_ms: u64 = 0
     pub notch_w: f32 = 185.0
     pub notch_h: f32 = 32.0
@@ -129,9 +142,14 @@ priv fn view_list_h(n: u64) -> f32 {
     if n > VIEW_MAX_ROWS { h - VIEW_ROW * 0.5 } else { h }
 }
 
+/// The earbuds whose page is showing.
+priv fn view_buds_page(s: notch.UiState) -> Option<notch.Buds> {
+    if s.buds_open && s.buds is .Some(b) && b.link is .Connected { .Some(b.clone()) } else { .None }
+}
+
 priv fn view_open_h(s: notch.UiState) -> f32 {
-    let inner = if s.settings_open { VIEW_FOOT + 6.0 + VIEW_SETTING * 7.0 + VIEW_CAPTION + 14.0 + 4.0 }
-        else { view_list_h(view_count(s)) + 4.0 + VIEW_FOOT }
+    let inner = if view_buds_page(s) is .Some(b) { buds_page_h(b, s.buds_brief) } else if s.settings_open { VIEW_FOOT + 6.0 + VIEW_SETTING * 7.0 + VIEW_CAPTION + 14.0 + 4.0 }
+        else { buds_row_h(s) + view_list_h(view_count(s)) + 4.0 + VIEW_FOOT }
     view_band(s) + inner + VIEW_MARGIN
 }
 

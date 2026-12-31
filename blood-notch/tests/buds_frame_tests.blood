@@ -1,0 +1,49 @@
+namespace notch
+
+priv fn bf_answer(command: u16, payload: [u8]) -> Vec<u8> { buds_request(command, 9, payload) }
+
+test "a request carries its command, length, operation and checksum" {
+    let b = buds_request(0xF00F, 7, [1, 7, 0])
+    assert b.view_of()[0..11].to_vec() == [0x55, 0x60, 0x01, 0x0F, 0xF0, 3, 0, 7, 1, 7, 0]
+    assert b.len() == 13
+    // The published check value of CRC16-Modbus.
+    assert buds_crc(std.bytes.of_str("123456789")) == 0x4B37
+    // A message followed by its own checksum has checksum zero.
+    assert buds_crc(b) == 0
+}
+
+test "a frame split at any byte arrives once" {
+    let whole = bf_answer(0x4007, [2, 2, 80, 3, 0x55])
+    for cut in 0..whole.len() {
+        let rx = whole.view_of()[0..cut].to_vec()
+        assert buds_frames(mut rx).is_empty()
+        for b in whole.view_of()[cut..whole.len()] { rx.push(b) }
+        assert buds_frames(mut rx) == [BudsFrame { command: 0x4007, payload: [2, 2, 80, 3, 0x55] }]
+        assert rx.is_empty()
+    }
+}
+
+test "joined frames all arrive and the unfinished one waits" {
+    let rx = bf_answer(0x4007, [0])
+    for b in bf_answer(0x401E, [1, 5, 0]) { rx.push(b) }
+    let last = bf_answer(0x4041, [1, 0])
+    for b in last.view_of()[0..6] { rx.push(b) }
+    let got = buds_frames(mut rx)
+    assert got.len() == 2 && got[0].command == 0x4007 && got[1].payload == [1, 5, 0]
+    assert rx.len() == 6
+}
+
+test "noise, bad checksums, refusals and absurd lengths are skipped" {
+    let bad = bf_answer(0x4041, [1, 0])
+    bad[8] = 2
+    let rx: Vec<u8> = [0, 0xFF, 0x55, 0x60, 0x01, 0x07, 0x40, 0xFF, 0xFF, 1]
+    for b in bad { rx.push(b) }
+    // An error answer without a checksum.
+    for b in [0x55u8, 0x01, 0x01, 0x41, 0x40, 0, 0, 3] { rx.push(b) }
+    // A good answer without a checksum.
+    for b in [0x55u8, 0x40, 0x01, 0x41, 0x40, 2, 0, 3, 2, 0] { rx.push(b) }
+    for b in bf_answer(0x400E, [1, 1, 1]) { rx.push(b) }
+    let got = buds_frames(mut rx)
+    assert got == [BudsFrame { command: 0x4041, payload: [2, 0] }, BudsFrame { command: 0x400E, payload: [1, 1, 1] }]
+    assert rx.is_empty()
+}
