@@ -4,23 +4,23 @@ import SwiftUI
 /// Sizes in points.
 enum Metrics {
     static let panelWidth: CGFloat = 400
-    static let margin: CGFloat = 8
+    static let radius: CGFloat = 32
+    /// Between the panel's edge and its content.
+    static let margin: CGFloat = 12
     static let ear: CGFloat = 38
     static let glyph: CGFloat = 26
-    static let row: CGFloat = 44
+    static let row: CGFloat = 46
     static let rowGap: CGFloat = 2
     static let maxRows = 5
     static let empty: CGFloat = 56
-    static let bar: CGFloat = 32
-    static let setting: CGFloat = 40
-    static let caption: CGFloat = 28
-    static let groupGap: CGFloat = 14
-    static let inset: CGFloat = 14
-    /// The line between the earbuds and the agents, with its space.
-    static let divider: CGFloat = 9
-    static let budsHeader: CGFloat = 38
-    static let battery: CGFloat = 56
-    static let budsGap: CGFloat = 8
+    /// The line of round buttons at the bottom of the list, and at the top of other pages.
+    static let bar: CGFloat = 44
+    static let gap: CGFloat = 10
+    /// A round button with its name.
+    static let orb: CGFloat = 72
+    static let tile: CGFloat = 52
+    static let battery: CGFloat = 48
+    static let strength: CGFloat = 32
     /// The capsule that stands in for a notch on other screens.
     static let pill = CGSize(width: 32, height: 24)
     static let pillGap: CGFloat = 6
@@ -64,7 +64,7 @@ struct SoftStyle: ShapeStyle {
     var look: Look
 
     func resolve(in environment: EnvironmentValues) -> Color {
-        let level = look == .glass ? 0.84 : 0.64
+        let level = look == .glass ? 0.78 : 0.62
         return Color(white: environment.colorSchemeContrast == .increased ? 0.92 : level)
     }
 }

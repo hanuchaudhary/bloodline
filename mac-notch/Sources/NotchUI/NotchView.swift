@@ -45,27 +45,35 @@ private struct Shadow: View {
     }
 }
 
-/// Black, or Liquid Glass below a band that stays black beside the camera.
+/// Black, or the dark Liquid Glass of Siri in macOS 27: black at the camera, clearing towards a bright lower edge.
 private struct Backdrop: View {
     let model: NotchModel
     let outline: NotchShape
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
-        let glass = model.settings.look == .glass
+        let glass = model.settings.look == .glass && !opaque
         let clear = glass && model.isExpanded
+        let band = min(0.5, model.band / max(outline.height, 1))
         ZStack(alignment: .top) {
             if glass {
                 Color.clear.glassEffect(clear ? .regular : .identity, in: outline)
             }
-            Color.black.opacity(clear ? 0.5 : 1)
-            if glass && model.hasNotch {
-                VStack(spacing: 0) {
-                    Color.black.frame(height: model.notchSize.height)
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18)
-                }
+            Color.black.opacity(clear ? 0 : 1)
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0), .init(color: .black, location: band),
+                    .init(color: .black.opacity(0.8), location: band + (1 - band) * 0.45),
+                    .init(color: .black.opacity(0.44), location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+                .frame(height: outline.top + outline.height)
+            if model.isExpanded {
+                outline.stroke(
+                    LinearGradient(colors: [.clear, .white.opacity(contrast == .increased ? 0.9 : clear ? 0.42 : 0.2)], startPoint: .center, endPoint: .bottom),
+                    lineWidth: 1.5)
+                    .frame(height: outline.top + outline.height)
             }
-            if contrast == .increased { outline.stroke(.white.opacity(0.6), lineWidth: 2) }
         }
     }
 }

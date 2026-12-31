@@ -55,15 +55,25 @@ private func session(_ provider: Provider, _ status: Status, age: Int, id: Strin
 
 @MainActor @Test func windowSizes() {
     let m = model()
-    #expect(m.collapsedSize == CGSize(width: 209, height: 34))
-    #expect(m.expandedSize == CGSize(width: 456, height: 164))
+    #expect(m.collapsedSize == CGSize(width: 210, height: 34))
+    #expect(m.expandedSize == CGSize(width: 456, height: 168))
     m.sessions = (0..<4).map { session(.claude, .working, age: 0, id: "\($0)") }
-    #expect(m.collapsedSize.width == 285)
-    #expect(m.expandedSize.height == 290)
+    #expect(m.collapsedSize.width == 286)
+    #expect(m.expandedSize.height == 302)
     m.sessions += (4..<9).map { session(.claude, .working, age: 0, id: "\($0)") }
-    #expect(m.listHeight == 206)
+    #expect(m.listHeight == 215)
     m.hasNotch = false
     #expect(m.collapsedSize == CGSize(width: 82 + 24, height: 30))
+}
+
+/// The pointer opens the notch only on the shape itself, however large the window is.
+@MainActor @Test func shapeSizeIsTheShapeAlone() {
+    let m = model()
+    #expect(m.shapeSize == CGSize(width: 185, height: 32))
+    m.sessions = [session(.claude, .working, age: 0)]
+    #expect(m.shapeSize == CGSize(width: 261, height: 32))
+    m.isExpanded = true
+    #expect(m.shapeSize.width == 400 && m.shapeSize.height == m.expandedSize.height - NotchModel.shadowRoom)
 }
 
 @MainActor @Test func onlyNewCallsForTheUserCount() {

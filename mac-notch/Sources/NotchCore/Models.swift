@@ -81,7 +81,7 @@ public struct ProcessRow: Equatable, Sendable {
 public enum Look: String, Codable, Sendable { case black, glass }
 
 public struct Settings: Codable, Equatable, Sendable {
-    public var look = Look.black
+    public var look = Look.glass
     public var hidden: Set<Provider> = []
     public init() {}
 }

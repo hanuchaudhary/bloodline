@@ -2,128 +2,71 @@ import NotchCore
 import struct NotchCore.Settings
 import SwiftUI
 
-/// The settings page of the open panel, laid out like iOS Settings: titled groups of rows.
+/// Which agents show, and the panel's look.
 struct SettingsPage: View {
     let model: NotchModel
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Settings")
-                .font(.system(size: 14, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity)
-                .overlay(alignment: .leading) {
-                    IconButton(model: model, symbol: "chevron.left", label: "Back") { model.page = .agents }
+            PageBar(model: model, action: ("power", "Quit Notch", model.onQuit)) {
+                Text("Settings").font(.system(size: 14, weight: .medium)).frame(height: 30).accessibilityAddTraits(.isHeader)
+            }
+            HStack(spacing: 0) {
+                ForEach(Provider.allCases, id: \.self) { provider in
+                    let shown = !model.settings.hidden.contains(provider)
+                    Button { change { if shown { $0.hidden.insert(provider) } else { $0.hidden.remove(provider) } } } label: {
+                        VStack(spacing: 6) {
+                            Logo(provider: provider)
+                                .frame(width: 23, height: 23)
+                                .saturation(shown ? 1 : 0)
+                                .opacity(shown ? 1 : 0.35)
+                                .frame(width: 48, height: 48)
+                                .background { Plate(isOn: false, isLit: model.hovered == provider.name || shown, shape: .circle).opacity(shown ? 1 : 0.5) }
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: shown ? "checkmark.circle.fill" : "circle.dashed")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(shown ? .black : .white.opacity(0.5), .white)
+                                        .contentTransition(.symbolEffect(.replace))
+                                }
+                            Text(provider.name)
+                                .font(.system(size: 11))
+                                .foregroundStyle(shown ? AnyShapeStyle(.white) : AnyShapeStyle(SoftStyle(look: model.settings.look)))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Metrics.orb)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(PressStyle())
+                    .trackHover(model, provider.name)
+                    .accessibilityLabel("Show \(provider.name)")
+                    .accessibilityAddTraits(shown ? .isSelected : [])
                 }
-                .frame(height: Metrics.bar)
-                .padding(.bottom, 6)
-
-            HStack {
-                Text("Look")
-                Spacer()
-                Picker("Look", selection: setting(\.look)) {
-                    Text("Black").tag(Look.black)
-                    Text("Glass").tag(Look.glass)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.large)
-                .buttonBorderShape(.capsule)
-                .fixedSize()
             }
-            .padding(.horizontal, Metrics.inset)
-            .frame(height: Metrics.setting)
-            .modifier(SettingsGroup())
-
-            Text("Show agents")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(SoftStyle(look: model.settings.look))
-                .accessibilityAddTraits(.isHeader)
-                .padding(.leading, Metrics.inset)
-                .padding(.bottom, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: Metrics.caption, alignment: .bottom)
-
-            VStack(spacing: 0) {
-                ForEach(Provider.allCases, id: \.self, content: agentRow)
+            .animation(Motion.reflow, value: model.settings)
+            .padding(.bottom, Metrics.gap)
+            HStack(spacing: Metrics.gap) {
+                look(.black, "Black", "circle.fill", "Solid")
+                look(.glass, "Glass", "circle.bottomhalf.filled", "Clears below")
             }
-            .modifier(SettingsGroup())
-            .padding(.bottom, Metrics.groupGap)
-
-            Button(role: .destructive, action: model.onQuit) {
-                Text("Quit Notch")
-                    .foregroundStyle(Color(red: 1, green: 0.41, blue: 0.38))
-                    .padding(.horizontal, Metrics.inset)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: Metrics.setting)
-            }
-            .buttonStyle(HoverStyle(model: model, id: "quit", radius: 16))
-            .modifier(SettingsGroup())
         }
-        .font(.system(size: 13))
         .foregroundStyle(.white)
     }
 
-    private func agentRow(_ provider: Provider) -> some View {
-        HStack(spacing: 10) {
-            Logo(provider: provider)
-                .frame(width: 16, height: 16)
-                .frame(width: 24, height: 24)
-                .background(.black, in: .rect(cornerRadius: 6.5, style: .continuous))
-                .accessibilityHidden(true)
-            Text(provider.name).accessibilityHidden(true)
-            Spacer()
-            Switch(label: provider.name, isOn: shows(provider))
-        }
-        .padding(.horizontal, Metrics.inset)
-        .frame(height: Metrics.setting)
-        .overlay(alignment: .top) {
-            if provider != Provider.allCases.first {
-                Rectangle().fill(.white.opacity(0.16)).frame(height: 0.5).padding(.leading, Metrics.inset + 34)
+    private func look(_ look: Look, _ name: String, _ symbol: String, _ detail: String) -> some View {
+        let isOn = model.settings.look == look
+        return Button { change { $0.look = look } } label: {
+            Tile(model: model, symbol: symbol, title: name, value: detail, isOn: isOn) {
+                Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).opacity(isOn ? 1 : 0)
             }
         }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("\(name) look")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
-    private func setting<Value>(_ path: WritableKeyPath<Settings, Value>) -> Binding<Value> {
-        Binding { model.settings[keyPath: path] } set: { value in
-            model.settings[keyPath: path] = value
-            model.onSettingsChange(model.settings)
-        }
-    }
-
-    private func shows(_ provider: Provider) -> Binding<Bool> {
-        let hidden = setting(\.hidden)
-        return Binding { !hidden.wrappedValue.contains(provider) } set: { shown in
-            if shown { hidden.wrappedValue.remove(provider) } else { hidden.wrappedValue.insert(provider) }
-        }
-    }
-}
-
-struct Switch: View {
-    let label: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Toggle(label, isOn: $isOn)
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .tint(.green)
-            // AppKit greys switches in a window that is not key, which this one rarely is.
-            .background {
-                Capsule().fill(.green).padding(0.5).opacity(isOn ? 1 : 0)
-                    .animation(.easeOut(duration: 0.2), value: isOn)
-            }
-    }
-}
-
-struct SettingsGroup: ViewModifier {
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        content
-            .background(.white.opacity(0.12), in: shape)
-            .overlay { if contrast == .increased { shape.strokeBorder(.white.opacity(0.5)) } }
-            .clipShape(shape)
+    private func change(_ edit: (inout Settings) -> Void) {
+        edit(&model.settings)
+        model.onSettingsChange(model.settings)
     }
 }

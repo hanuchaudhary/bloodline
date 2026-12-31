@@ -19,10 +19,11 @@ private func connected(_ set: (inout BudsState) -> Void = { _ in }) -> BudsState
 
 @MainActor @Test func onlyKnownControlsShow() {
     #expect(model(connected()).budsControls.isEmpty)
-    #expect(model(connected { $0.noise = .off }).budsControls == [[.noise]])
-    #expect(model(connected { $0.noise = .adaptive; $0.lowLag = false }).budsControls == [[.noise, .strength], [.lowLag]])
+    #expect(model(connected { $0.noise = .off }).budsControls == [.noise])
+    #expect(model(connected { $0.noise = .adaptive; $0.lowLag = false }).budsControls == [.noise, .lowLag])
+    #expect(model(connected { $0.noise = .low }).budsControls == [.noise, .strength])
     #expect(model(connected { $0.preset = .pop; $0.bass = .init(isOn: false, level: 2); $0.inEarDetection = true }).budsControls
-        == [[.preset, .bass], [.inEar]])
+        == [.preset, .bass, .inEar])
     #expect(model(connected { $0.right = .init(level: 50) }).budsBatteries.map(\.part) == [.right])
 }
 
@@ -47,17 +48,19 @@ private func connected(_ set: (inout BudsState) -> Void = { _ in }) -> BudsState
     let m = model(nil, page: .agents)
     let bare = m.expandedSize.height
     m.buds = BudsState(name: "Buds")
-    #expect(m.expandedSize.height == bare + 53)
+    #expect(m.expandedSize.height == bare)
 
-    let frame = m.band + Metrics.margin + NotchModel.shadowRoom
+    let frame = m.band + Metrics.margin + NotchModel.shadowRoom + Metrics.bar + Metrics.battery
     m.page = .buds
-    #expect(m.expandedSize.height == frame + 38)
-    m.buds = connected()
-    #expect(m.expandedSize.height == frame + 38 + 64)
+    #expect(m.expandedSize.height == frame)
     m.buds = connected { $0.left = .init(level: 50); $0.noise = .off }
-    #expect(m.expandedSize.height == frame + 38 + 64 + 48)
+    #expect(m.expandedSize.height == frame + 82)
     m.buds?.noise = .mid
-    #expect(m.expandedSize.height == frame + 38 + 64 + 88)
+    #expect(m.expandedSize.height == frame + 82 + 42)
+    m.buds?.lowLag = false
+    #expect(m.expandedSize.height == frame + 82 + 42 + 62)
+    m.buds?.inEarDetection = false
+    #expect(m.expandedSize.height == frame + 82 + 42 + 62)
 }
 
 @MainActor @Test func pageResets() {
@@ -73,6 +76,7 @@ private func connected(_ set: (inout BudsState) -> Void = { _ in }) -> BudsState
 
 @MainActor @Test func cancellingRemembersItsStrength() {
     let m = model(connected { $0.noise = .low })
+    m.buds?.noise = .adaptive
     m.buds?.noise = .off
     #expect(m.strength == .low)
 }

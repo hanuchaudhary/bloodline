@@ -29,7 +29,8 @@ func shots() throws {
         set(model)
         let size = open ? model.expandedSize : CGSize(width: 360, height: 64)
         let view = ZStack(alignment: .top) {
-            LinearGradient(colors: [Color(white: 0.46), Color(white: 0.56)], startPoint: .top, endPoint: .bottom)
+            MeshGradient(width: 2, height: 2, points: [[0, 0], [1, 0], [0, 1], [1, 1]],
+                         colors: [Color(red: 0.62, green: 0.45, blue: 0.3), Color(red: 0.3, green: 0.3, blue: 0.5), Color(red: 0.9, green: 0.8, blue: 0.68), Color(red: 0.5, green: 0.62, blue: 0.75)])
             NotchView(model: model)
             if model.hasNotch {
                 UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9, style: .continuous)
@@ -46,7 +47,7 @@ func shots() throws {
         window.close()
     }
 
-    try shoot("expanded_black", four)
+    try shoot("expanded_black", four) { $0.settings.look = .black }
     try shoot("expanded_glass", four) { $0.settings.look = .glass }
     try shoot("hover", four) { $0.hovered = $0.sessions[1].id }
     try shoot("settings", four) { $0.page = .settings; $0.settings.hidden = [.gemini] }
@@ -73,7 +74,7 @@ func shots() throws {
     try shoot("buds_row_failed", two) { $0.buds = buds(.failed) }
     try shoot("buds_row_connected", two) { $0.buds = buds() }
     try shoot("buds_row_glass", two) { $0.buds = buds(); $0.settings.look = .glass; $0.hovered = "buds" }
-    try shoot("buds_page", []) { $0.buds = buds(); $0.page = .buds }
+    try shoot("buds_page", []) { $0.buds = buds(); $0.page = .buds; $0.settings.look = .black }
     try shoot("buds_page_glass", []) { $0.buds = buds(); $0.page = .buds; $0.settings.look = .glass }
     try shoot("buds_cancelling", []) {
         $0.buds = buds { $0.noise = .adaptive; $0.bass = .init(isOn: true, level: 4) }

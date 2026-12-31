@@ -1,57 +1,47 @@
 import NotchCore
 import SwiftUI
 
-/// The earbuds, above the agents. It opens their page when they are connected.
-struct BudsRow: View {
+/// The earbuds in the list's bottom bar. It opens their page, or connects them.
+struct BudsChip: View {
     let model: NotchModel
     let buds: BudsState
 
     var body: some View {
-        if buds.link == .connected {
-            Button { model.page = .buds } label: { row }
-                .buttonStyle(HoverStyle(model: model, id: "buds", radius: 12))
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel("\(buds.name), \(buds.link.name)")
-                .accessibilityValue(buds.lowest.map { "Battery \($0.level)%" } ?? "")
-                .accessibilityHint("Opens its controls")
-                .accessibilityAction { model.page = .buds }
-        } else {
-            row
+        let connected = buds.link == .connected
+        Button { if connected { model.page = .buds } else { model.onBudsCommand(.connect) } } label: {
+            HStack(spacing: 6) {
+                BudsGlyph(link: buds.link).frame(width: 22, height: 22)
+                if let battery = buds.lowest, connected {
+                    BatteryLevel(battery: battery).transition(.opacity)
+                } else {
+                    Text(label).contentTransition(.opacity)
+                }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.leading, 7)
+            .padding(.trailing, 12)
+            .frame(height: 30)
+            .background { Plate(isOn: false, isLit: model.hovered == "buds", shape: .capsule) }
+            .contentShape(.capsule)
         }
+        .buttonStyle(PressStyle())
+        .disabled(buds.link == .connecting)
+        .trackHover(model, "buds")
+        .animation(Motion.reflow, value: buds)
+        .fixedSize()
+        .accessibilityLabel("\(buds.name), \(buds.link.name)")
+        .accessibilityValue(buds.lowest.map { "Battery \($0.level)%" } ?? "")
+        .accessibilityHint(connected ? "Opens its controls" : "Connects")
     }
 
-    private var row: some View {
-        HStack(spacing: 10) {
-            BudsGlyph(link: buds.link)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(buds.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                Text(buds.link.name)
-                    .font(.system(size: 11))
-                    .contentTransition(.opacity)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            switch buds.link {
-            case .connected:
-                HStack(spacing: 6) {
-                    if let battery = buds.lowest {
-                        BatteryLevel(battery: battery).font(.system(size: 11)).transition(.opacity)
-                        LevelRing(battery: battery, line: 2).frame(width: 14, height: 14).transition(.opacity)
-                    }
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                }
-                .fixedSize()
-            case .away, .failed:
-                CapsuleButton(model: model, label: "Connect") { model.onBudsCommand(.connect) }.transition(.opacity)
-            case .connecting:
-                EmptyView()
-            }
+    private var label: String {
+        switch buds.link {
+        case .away: "Connect"
+        case .connecting: "Connecting…"
+        case .connected: "Connected"
+        case .failed: "Try again"
         }
-        .foregroundStyle(SoftStyle(look: model.settings.look))
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .frame(height: Metrics.row)
-        .animation(Motion.reflow, value: buds)
     }
 }
 
@@ -63,10 +53,10 @@ struct BudsGlyph: View {
     var body: some View {
         let connecting = link == .connecting
         Image(systemName: "earbuds")
-            .font(.system(size: 16, weight: .medium))
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white)
-            .scaleEffect(connecting ? 0.62 : 1)
-            .opacity(connecting || link == .connected ? 1 : 0.55)
+            .scaleEffect(connecting ? 0.7 : 1)
+            .opacity(connecting || link == .connected ? 1 : 0.7)
             .frame(width: Metrics.glyph, height: Metrics.glyph)
             .overlay {
                 if connecting { Ring(turns: !reduceMotion).frame(width: 22, height: 22).transition(.opacity) }
@@ -107,25 +97,6 @@ struct BatteryLevel: View {
             }
         }
         .foregroundStyle(battery.isLow ? AnyShapeStyle(Color.low) : AnyShapeStyle(.foreground))
-    }
-}
-
-struct CapsuleButton: View {
-    let model: NotchModel
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-        }
-        .buttonStyle(HoverStyle(model: model, id: label, radius: 13))
-        .background(.white.opacity(0.12), in: .capsule)
-        .fixedSize()
     }
 }
 

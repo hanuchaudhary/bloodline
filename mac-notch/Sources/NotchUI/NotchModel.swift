@@ -54,7 +54,7 @@ import SwiftUI
 
     private func budsChanged(from old: BudsState?) {
         if buds == nil, page == .buds { page = .agents }
-        if let noise = buds?.noise, noise.isCancelling { strength = noise }
+        if let noise = buds?.noise, noise.isCancelling, noise != .adaptive { strength = noise }
         guard buds?.link != old?.link else { return }
         budsTimeout?.cancel()
         budsAreSilent = false
@@ -137,7 +137,8 @@ import SwiftUI
     /// The window that holds the closed shape.
     public var collapsedSize: CGSize {
         let rest = outline(expanded: false)
-        return CGSize(width: rest.width + 24, height: rest.top + rest.height + 2)
+        // Even, so that its middle falls on the screen's in every state.
+        return CGSize(width: ((rest.width + 24) / 2).rounded(.up) * 2, height: rest.top + rest.height + 2)
     }
 
     /// The window that holds the open shape.
@@ -163,21 +164,25 @@ import SwiftUI
     }
 
     private var panelHeight: CGFloat {
-        let settingsHeight = Metrics.bar + 6 + Metrics.setting * CGFloat(Provider.allCases.count + 2)
-            + Metrics.caption + Metrics.groupGap + 4
         let height = switch page {
-        case .agents: (buds == nil ? 0 : Metrics.row + Metrics.divider) + listHeight + 4 + Metrics.bar
-        case .settings: settingsHeight
+        case .agents: listHeight + Metrics.bar
+        case .settings: Metrics.bar + Metrics.orb + Metrics.tile + 2 * Metrics.gap
         case .buds: budsHeight
         }
-        return band + height + Metrics.margin
+        return band + height + (page == .agents ? 4 : Metrics.margin)
+    }
+
+    /// The closed or open shape itself, without the room around it, from the window's top edge.
+    public var shapeSize: CGSize {
+        let shape = outline
+        return CGSize(width: shape.width, height: shape.top + shape.height)
     }
 
     var outline: NotchShape { outline(expanded: isExpanded) }
 
     private func outline(expanded: Bool) -> NotchShape {
         if expanded {
-            return NotchShape(width: Metrics.panelWidth, height: panelHeight, radius: 24, flare: hasNotch ? 12 : 0, isPill: !hasNotch)
+            return NotchShape(width: Metrics.panelWidth, height: panelHeight, radius: Metrics.radius, flare: hasNotch ? 12 : 0, isPill: !hasNotch)
         }
         let hasEars = ears != nil || showsBudsEar
         let bare = hasNotch ? notchSize.width : Metrics.pill.width

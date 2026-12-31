@@ -23,20 +23,41 @@ final class NotchPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-/// Hosts the SwiftUI view, takes the first click, and reports the pointer.
+/// Takes the first click, since the panel never becomes key.
 final class NotchHostingView<Content: View>: NSHostingView<Content> {
-    var onPointer: (NSPoint?) -> Void = { _ in }
-
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// The window's content: holds the view at its fixed size, centred at the top, and reports the pointer.
+final class Stage: NSView {
+    static let size = NSSize(width: 456, height: 640)
+
+    var onPointer: (NSPoint?) -> Void = { _ in }
+    var host: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let host { addSubview(host) }
+        }
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) { arrange() }
+
+    override func layout() {
+        super.layout()
+        arrange()
+    }
+
+    private func arrange() {
+        host?.frame = NSRect(x: (bounds.width - Self.size.width) / 2, y: bounds.height - Self.size.height, width: Self.size.width, height: Self.size.height)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        for area in trackingAreas where area.owner === self && area.userInfo?["notch"] != nil { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-                                       owner: self, userInfo: ["notch": true]))
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
     }
 
-    override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); onPointer(event.locationInWindow) }
-    override func mouseMoved(with event: NSEvent) { super.mouseMoved(with: event); onPointer(event.locationInWindow) }
-    override func mouseExited(with event: NSEvent) { super.mouseExited(with: event); onPointer(nil) }
+    override func mouseEntered(with event: NSEvent) { onPointer(event.locationInWindow) }
+    override func mouseMoved(with event: NSEvent) { onPointer(event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { onPointer(nil) }
 }

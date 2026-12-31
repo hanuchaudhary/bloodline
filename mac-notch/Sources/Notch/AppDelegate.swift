@@ -7,6 +7,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = NotchModel()
     private let panel = NotchPanel()
+    private let stage = Stage()
     private let store = SettingsStore()
     private let earbuds = BudsController()
     private var buds: BudsState?
@@ -30,8 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let host = NotchHostingView(rootView: NotchView(model: model))
         host.sizingOptions = []
-        host.onPointer = { [weak self] in self?.pointer(at: $0) }
-        panel.contentView = host
+        // The view keeps one size and stays centred while the window around it changes, so a resize never moves the content.
+        stage.host = host
+        stage.onPointer = { [weak self] in self?.pointer(at: $0) }
+        panel.contentView = stage
         readScreen()
         panel.orderFrontRegardless()
 
@@ -55,13 +58,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Pointer
 
     private func pointer(at point: NSPoint?) {
-        // The open window is larger than its shape, to leave room for the shadow.
         let inside = point.map { shapeRect.contains($0) } ?? false
         guard inside != pointerInside else { return }
         pointerInside = inside
         hover?.cancel()
         guard inside != model.isExpanded else { return }
-        if inside { open(after: .milliseconds(80)) } else { close(after: .milliseconds(300)) }
+        if inside { open(after: .milliseconds(120)) } else { close(after: .milliseconds(300)) }
     }
 
     private func open(after delay: Duration) {
@@ -123,11 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         earbuds.start()
     }
 
+    /// The black shape itself. The window can be larger: for the shadow, and while the panel closes.
     private var shapeRect: NSRect {
-        let bounds = NSRect(origin: .zero, size: panel.frame.size)
-        guard model.isExpanded else { return bounds }
-        let room = NotchModel.shadowRoom
-        return NSRect(x: room, y: room, width: bounds.width - 2 * room, height: bounds.height - room)
+        let (window, shape) = (panel.frame.size, model.shapeSize)
+        return NSRect(x: (window.width - shape.width) / 2, y: window.height - shape.height, width: shape.width, height: shape.height)
     }
 
     // MARK: Layout
@@ -162,14 +163,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !Task.isCancelled, let self else { return }
             model.now = Self.now()
             // In case an exit event never came.
-            if pointerInside, !menuOpen, !panel.frame.contains(NSEvent.mouseLocation) { pointer(at: nil) }
+            if pointerInside, !menuOpen, !shapeRect.contains(panel.convertPoint(fromScreen: NSEvent.mouseLocation)) { pointer(at: nil) }
         }
     }
 
     private func place(_ size: CGSize) {
         guard let frame = screen?.frame else { return }
         let rect = NSRect(x: (frame.midX - size.width / 2).rounded(), y: frame.maxY - size.height, width: size.width, height: size.height)
-        if panel.frame != rect { panel.setFrame(rect, display: true) }
+        guard panel.frame != rect else { return }
+        panel.setFrame(rect, display: true)
+        // Otherwise the old picture shows for a frame, stretched to the new size.
+        CATransaction.flush()
     }
 
     /// The built-in notched screen when there is one, else the one with the menu bar.
