@@ -1,12 +1,26 @@
-# Notch
+# Bloodline
 
-Shows what your coding agents (Claude Code, Codex, OpenCode, Copilot CLI, Gemini CLI) are doing, in the MacBook notch.
-It only reads the agents' own files. It also shows and controls Nothing and CMF earbuds, tested with CMF Buds 2.
-Two versions of the same app; `blood-notch` is the main one:
+Your coding agents, alive in the MacBook notch. Bloodline shows what Claude Code, Codex, OpenCode, Copilot CLI and Gemini CLI
+are doing, tells you when one needs you, and jumps to its terminal with a click. It also shows and controls Nothing and CMF
+earbuds, tested with CMF Buds 2.
 
-| Folder | Built with | Needs | Build and test |
-|---|---|---|---|
-| `blood-notch` | [Blood](https://blood-lang.org) 0.0.28 | macOS 15, Blood, Command Line Tools | `sh tools/bundle.sh`, `blood test` |
-| `mac-notch` | Swift and SwiftUI | macOS 26, Command Line Tools | `sh tools/bundle.sh`, `swift test` |
+It only reads the agents' own files, and never writes to them.
 
-Run one at a time: both sit on the notch.
+Written in [Blood](https://blood-lang.org) 0.0.28, with a little Objective-C for macOS. It needs macOS 15 or later on Apple
+silicon, and the Command Line Tools to build.
+
+```sh
+sh tools/bundle.sh          # builds build/Bloodline.app
+open build/Bloodline.app
+blood check && blood test
+```
+
+| Folder | Holds |
+|---|---|
+| `app` | the window, timers and messages |
+| `view` | everything drawn |
+| `agents` | one reader for each agent, and the scanner thread |
+| `buds` | the earbuds' protocol |
+| `mac` | macOS: windows, Core Animation, Bluetooth, processes, terminal jump |
+| `model` | shared types and settings |
+| `tests`, `tools`, `assets` | tests, build scripts and icon, provider logos |

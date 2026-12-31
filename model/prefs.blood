@@ -1,0 +1,23 @@
+/// Reads and writes the settings file.
+namespace notch
+
+priv fn prefs_dir(home: str) -> str {
+    std.path.join(home, "Library/Application Support/Bloodline")
+}
+
+pub fn settings_path(home: str) -> str { std.path.join(prefs_dir(home), "settings.json") }
+
+/// The saved settings, or the defaults when the file is missing or unreadable.
+pub fn load_settings(home: str) -> notch.Settings needs { std.sys.Fs } {
+    try { std.json.decode<Settings>(std.sys.Fs.read_text(settings_path(home))?)? } catch {
+        std.sys.IoError { .. } => Settings {}
+        std.Malformed { .. } => Settings {}
+        std.json.Bad { .. } => Settings {}
+    }
+}
+
+/// Replaces the settings file in one step, so a reader never sees half of it.
+pub fn save_settings(home: str, s: notch.Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(prefs_dir(home))?
+    std.sys.Fs.write_atomic(settings_path(home), std.bytes.of_str(std.json.encode(s)))?
+}

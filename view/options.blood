@@ -1,0 +1,56 @@
+/// The settings page of the open panel: which agents show, and the panel's look.
+namespace notch
+
+priv fn opt_agent(s: notch.UiState, p: notch.Provider, mut v: ui.View<notch.Msg>) {
+    let on = s.settings.shows(p)
+    let name = provider_name(p)
+    v.col(name, ui.Box { h: .Fixed(VIEW_ORB), align: .Center, gap: 6.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        v.on_click(.ToggleProvider(p))
+        v.describe_label("Show ${name}")
+        v.describe_switch(on)
+        let full = ui.clamp01(v.spring("on", if on { 1.0 } else { 0.0 }, motion.SETTLE))
+        v.stack("orb", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut v =>
+            v.decorative()
+            let plate = view_plate(0.055 * full, .Circle)
+            v.rect("plate", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: view_lerp(0.5, 1.0, full), ..plate }) })
+            let dim = v.style(ui.Style { opacity: view_lerp(0.35, 1.0, full) })
+            v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v => view_logo(s, p, mut v, 23.0) }
+            v.row("corner", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
+                v.stack("badge", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+                    if on {
+                        // Shows through the tick, which is a hole in the symbol.
+                        v.row("under", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.rect("ink", ui.Box { w: .Fixed(11.0), h: .Fixed(11.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(view_black(1.0)) }) })
+                        }
+                        view_icon(mut v, "checkmark.circle.fill", 16.0, 13.0, 2u8, view_white(1.0))
+                    } else {
+                        view_icon(mut v, "circle.dashed", 16.0, 13.0, 2u8, view_veil(0.5))
+                    }
+                }
+            }
+        }
+        view_orb_name(mut v, name, on, s.settings.look)
+    }
+}
+
+priv fn opt_look(s: notch.UiState, mut v: ui.View<notch.Msg>, look: notch.Look, name: str, symbol: str, detail: str) {
+    let on = s.settings.look == look
+    view_tile(mut v, name, symbol, detail, on, s.settings.look, .SetLook(look)) { mut v =>
+        v.describe_radio(on)
+        if on { view_icon(mut v, "checkmark", 16.0, 12.0, 2u8, view_white(1.0)) }
+    }
+}
+
+priv fn view_settings(s: notch.UiState, mut v: ui.View<notch.Msg>) {
+    view_page_bar(mut v, "Settings", .ShowSettings(false)) { mut v => view_icon_button(mut v, "power", "power", "Quit Bloodline", .Quit) }
+    v.row("agents", ui.Box { h: .Fixed(VIEW_ORB) }) { mut v =>
+        let all: [notch.Provider; 5] = [.Claude, .Codex, .OpenCode, .Copilot, .Gemini]
+        for p in all { opt_agent(s, p, mut v) }
+    }
+    v.spacer("gap", .Fill, .Fixed(VIEW_SPACE))
+    v.row("look", ui.Box { h: .Fixed(VIEW_TILE), gap: VIEW_SPACE }) { mut v =>
+        opt_look(s, mut v, .Black, "Black", "circle.fill", "Solid")
+        opt_look(s, mut v, .Glass, "Glass", "circle.bottomhalf.filled", "Clears below")
+    }
+    v.spacer("foot", .Fill, .Fixed(VIEW_SPACE))
+}

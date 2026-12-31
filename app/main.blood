@@ -1,0 +1,292 @@
+/// Wires the scanner, the notch window and the Mac together.
+namespace notch
+
+
+struct App {
+    ui: notch.UiState
+    screen: notch.Display
+    calm: bool = false
+    feed: i32 = -1
+    buds: notch.BudsControl = notch.BudsControl {}
+    /// Readable when the earbuds change; `-1` without Bluetooth.
+    buds_fd: i32 = -1
+    hold: notch.BudsHold = notch.BudsHold {}
+    /// Current window size. Grows at once, shrinks after the animation.
+    size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    settle_ns: Option<u64> = .None
+    hover: bool = false
+    hover_ns: Option<u64> = .None
+    /// The panel closed under the pointer, and stays closed until the pointer has left.
+    dismissed: bool = false
+    /// The control under the pointer, and its highlight.
+    over: ui.Id = ui.Id.none()
+    lit: Option<notch.Highlight> = .None
+    /// When `ui.now_ms` was last read.
+    drawn_ns: u64 = 0
+}
+
+const MS: u64 = 1_000_000
+/// How far the window and shape reach above the screen. A pointer pushed against the screen's top is exactly on its
+/// edge, which would otherwise be outside.
+const OVERHANG: f32 = 2.0
+const OPEN_AFTER: u64 = 120 * MS
+const CLOSE_AFTER: u64 = 300 * MS
+const SETTLE_AFTER: u64 = 650 * MS
+
+/// Fits the window to the content.
+fn fit(mut a: App, now: u64) {
+    let want = if a.ui.expanded { expanded_size(a.ui) } else { collapsed_size(a.ui) }
+    let w = std.num.max<f32>(a.size.w, want.w)
+    let h = std.num.max<f32>(a.size.h, want.h)
+    a.size = ui.Size { w, h }
+    if w > want.w || h > want.h {
+        if a.settle_ns.is_none() { a.settle_ns = .Some(now + SETTLE_AFTER) }
+    } else {
+        a.settle_ns = .None
+    }
+}
+
+fn expand(mut a: App, on: bool, now: u64) {
+    if a.ui.expanded == on { return }
+    a.ui.expanded = on
+    a.settle_ns = .None
+    if !on {
+        a.ui.settings_open = false
+        a.ui.buds_open = false
+        a.ui.buds_brief = false
+        a.hold = notch.BudsHold {}
+    }
+}
+
+fn look_at_mac(mut a: App) needs { notch.MacSys } {
+    a.calm = reduce_motion()
+    if main_display() is .Some(d) {
+        a.screen = d
+        a.ui.has_notch = d.has_notch
+        if d.has_notch {
+            a.ui.notch_w = d.notch_w
+            a.ui.notch_h = d.notch_h + OVERHANG
+        }
+        if d.has_notch { a.screen.y += OVERHANG }
+    }
+}
+
+/// Whether the pointer is over the window, for a leave event that never came.
+fn pointer_inside(a: App) -> bool needs { notch.MacSys } {
+    let (x, y) = mouse_location()
+    let mid = a.screen.x + a.screen.w / 2.0
+    let top = a.screen.y + a.screen.h
+    x >= mid - a.size.w / 2.0 && x <= mid + a.size.w / 2.0 && y >= top - a.size.h
+}
+
+/// Whether a shorter page has just left the pointer outside the open shape, on the window that has yet to shrink.
+fn beside_shape(a: App) -> bool needs { notch.MacSys } {
+    a.ui.expanded && !a.hover && a.size.h > expanded_size(a.ui).h + 1.0 && pointer_inside(a)
+}
+
+/// Takes in what the earbuds did. A connection opens the notch, unless `quiet`.
+fn follow_buds(mut a: App, quiet: bool, now: u64) needs { notch.BudsSys, notch.MacSys } {
+    if a.buds_fd < 0 { return }
+    let was = buds_connected(a.ui.buds)
+    // Bytes first: reading them also clears the wake-up.
+    let bytes = buds_received()
+    run_buds(a.buds.see(mut a.ui.buds, buds_seen(), now))
+    if !bytes.is_empty() { a.buds.hear(mut a.ui.buds, bytes) }
+    let is = buds_connected(a.ui.buds)
+    if was || !is || quiet { return }
+    let pointed = a.ui.expanded && pointer_inside(a)
+    expand(mut a, true, now)
+    a.ui.settings_open = false
+    a.ui.buds_open = true
+    a.ui.buds_brief = !pointed
+    a.hold.start(now, pointed)
+    if !pointed {
+        a.hover = false
+        a.hover_ns = .None
+    }
+}
+
+fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, notch.Msg>) {
+    let mid = a.screen.x + a.screen.w / 2.0
+    let top = a.screen.y + a.screen.h
+    let motion: ui.MotionPref = if a.calm { .Reduced } else { .Full }
+    sh.window_with(ui.app.MAIN, "Notch", ui.app.WindowSpec {
+        kind: .OverlayHud { size: a.size, origin: .Some(ui.app.Point.new(mid - a.size.w / 2.0, top - a.size.h)), level: .PopUp }
+        motion
+    })
+    sh.fd(a.feed, .Fed)
+    if a.buds_fd >= 0 { sh.fd(a.buds_fd, .BudsFed) }
+    if a.buds.wake_ns() is .Some(at) { sh.at("buds", at, .BudsDue) }
+    if a.hold.until_ns is .Some(at) { sh.at("hold", at, .HoldDue) }
+    // Open, the times count seconds. Closed, wake only when something on screen changes.
+    let wait = if a.ui.expanded { 1000 } else { next_change_ms(a.ui) }
+    sh.at("tick", a.drawn_ns + wait * MS, .Tick)
+    if a.hover_ns is .Some(at) { sh.at("hover", at, .HoverDue) }
+    if a.settle_ns is .Some(at) { sh.at("settle", at, .Settle) }
+}
+
+pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
+    provide { std.sys.Host, std.os.Libc, std.sys.Threads.Live, ui.WindowHost, notch.MacSys, notch.PeekSys, notch.BudsSys } {
+        let home = std.sys.Env.var("HOME") ?? "/"
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--scan-once" {
+            let caches = notch.ScanCaches {}
+            let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+            for s in scan_once(home, now, mut caches).sessions {
+                std.sys.Stdio.eprintln("${s.provider} ${s.status} pid ${s.pid} title ${s.title.len()} activity ${s.activity.len()} jump ${jump_plan(s.pid, list_procs()).targets}")
+            }
+            return 0
+        }
+        let feed = notch.Feed.start(home)?
+        defer feed.close()
+        let r = ui.app.Runner.open<ui.app.Main, notch.Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        let a = App {
+            ui: notch.UiState { settings: load_settings(home) }
+            screen: notch.Display { x: 0.0, y: 0.0, w: 1512.0, h: 982.0, notch_w: 185.0, notch_h: 32.0, has_notch: true }
+            feed: feed.fd.borrow().raw_fd()
+        }
+        look_at_mac(mut a)
+        a.ui.now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+        a.buds_fd = watch_buds()
+        follow_buds(mut a, true, ui.WindowHost.now_ns())
+        fit(mut a, ui.WindowHost.now_ns())
+        while r.next(mut a, shell, { _id, a, mut v =>
+            // Between the resize and the present, so no frame shows the window off centre.
+            place_window(a.screen)
+            show_rings(ring_spots(a.ui), a.calm)
+            draw_notch(a.ui, mut v)
+        }, { mut a, move m, mut c =>
+            let now = ui.WindowHost.now_ns()
+            a.drawn_ns = now
+            let was_open = a.ui.expanded
+            a.ui.now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+            match move m {
+                .Fed => if feed.take() is .Some(s) { a.ui.snap = s.clone() }
+                .Snap(s) => a.ui.snap = move s
+                .Tick => {
+                    look_at_mac(mut a)
+                    // In case a leave event never came.
+                    if a.hover && !pointer_inside(a) {
+                        a.hover = false
+                        a.dismissed = false
+                        a.hover_ns = .None
+                        expand(mut a, false, now)
+                    }
+                }
+                .Hover(on) => {
+                    if on != a.hover {
+                        a.hover = on
+                        a.hover_ns = .None
+                        if on {
+                            a.hold = notch.BudsHold {}
+                            a.ui.buds_brief = false
+                        } else {
+                            a.dismissed = false
+                            if a.ui.expanded { a.hover_ns = .Some(now + CLOSE_AFTER) }
+                        }
+                    }
+                    // On every move, not only on entering, so that a missed event cannot keep the notch shut.
+                    if on && !a.ui.expanded && !a.dismissed && a.hover_ns.is_none() { a.hover_ns = .Some(now + OPEN_AFTER) }
+                }
+                .HoverDue => {
+                    a.hover_ns = .None
+                    // A shorter page leaves the pointer beside the shape but over the window: keep it open there.
+                    if beside_shape(a) { a.hover_ns = .Some(now + CLOSE_AFTER) }
+                    else { expand(mut a, a.hover, now) }
+                }
+                .Settle => if beside_shape(a) { a.settle_ns = .Some(now + SETTLE_AFTER) } else {
+                    a.settle_ns = .None
+                    a.size = ui.Size { w: 0.0, h: 0.0 }
+                }
+                .Expand => expand(mut a, true, now)
+                .Collapse => expand(mut a, false, now)
+                .Open(_, _, pid) => {
+                    a.dismissed = true
+                    expand(mut a, false, now)
+                    jump_to(pid, list_procs())
+                }
+                .ShowSettings(on) => a.ui.settings_open = on
+                .SetLook(l) => {
+                    a.ui.settings.look = l
+                    keep(home, a.ui.settings)
+                }
+                .ToggleProvider(p) => {
+                    match p {
+                        .Claude => a.ui.settings.claude = !a.ui.settings.claude
+                        .Codex => a.ui.settings.codex = !a.ui.settings.codex
+                        .OpenCode => a.ui.settings.opencode = !a.ui.settings.opencode
+                        .Copilot => a.ui.settings.copilot = !a.ui.settings.copilot
+                        .Gemini => a.ui.settings.gemini = !a.ui.settings.gemini
+                    }
+                    keep(home, a.ui.settings)
+                }
+                .BudsFed => follow_buds(mut a, false, now)
+                .BudsDue => run_buds(a.buds.tick(mut a.ui.buds, now))
+                .HoldDue => {
+                    let pointed = pointer_inside(a)
+                    if a.hold.ends(now, pointed) { expand(mut a, false, now) }
+                    else if pointed {
+                        a.hover = true
+                        a.ui.buds_brief = false
+                    }
+                }
+                .ShowBuds(on) => {
+                    a.ui.buds_open = on
+                    a.ui.buds_brief = false
+                }
+                .BudsDo(wish) => run_buds(a.buds.ask_for(mut a.ui.buds, wish, now))
+                .Quit => c.quit()
+            }
+            if a.ui.expanded && !was_open && a.buds_fd >= 0 {
+                // Earbuds may have been paired or removed since.
+                look_for_buds()
+                follow_buds(mut a, true, now)
+            }
+            fit(mut a, now)
+        }) {
+            let was = a.screen
+            look_at_mac(mut a)
+            if a.screen != was {
+                fit(mut a, ui.WindowHost.now_ns())
+                r.invalidate(ui.app.MAIN)
+                r.wake_now()
+            }
+            place_window(a.screen)
+            show_rings(ring_spots(a.ui), a.calm)
+            let over = ui.Id.none()
+            let lit: Option<notch.Highlight> = .None
+            if a.ui.expanded && r.find_slot(ui.app.MAIN) is .Some(slot) {
+                let leased = r.take_slot(slot)
+                if move leased is .Some(lw) {
+                    over = lw.session.scene.hovered()
+                    if !over.is_none() && lw.session.scene.rect_of(over) is .Some(box) {
+                        let plate = lw.session.scene.rect_of(over.child("plate"))
+                        lit = highlight_at(box, if plate.is_some() { plate } else { lw.session.scene.rect_of(over.child("orb").child("plate")) })
+                    }
+                    r.restore_slot(slot, move lw)
+                }
+            }
+            if lit != a.lit {
+                show_highlight(lit, over != a.over)
+                a.lit = lit
+                a.over = over
+            }
+            if a.ui.logos.is_none() {
+                let ids: [ui.ImageId; 5] = [ui.ImageId.none(); 5]
+                let _ = r.with_window(ui.app.MAIN) { mut w => load_logos(mut w, mut ids) }
+                a.ui.logos = .Some(ids)
+                r.invalidate(ui.app.MAIN)
+            }
+            let drop = if a.ui.has_notch { 0.0 } else { VIEW_PILL_TOP }
+            show_glass(a.ui.expanded && a.ui.settings.look is .Glass, a.screen, a.screen.y + a.screen.h - drop, panel_size(a.ui), VIEW_RADIUS)
+        }
+    }
+    0
+}
+
+fn keep(home: str, s: notch.Settings) needs { std.sys.Fs, std.sys.Stdio } {
+    let saved = try save_settings(home, s)
+    if saved.is_err() { std.sys.Stdio.eprintln("bloodline: could not save settings") }
+}
