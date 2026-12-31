@@ -83,7 +83,7 @@ struct BudsPage: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                Tile(model: model, symbol: buds.preset?.symbol ?? "music.note", title: "Sound", value: buds.preset?.name ?? "", isOn: false) {
+                Tile(model: model, symbol: "hifispeaker.fill", title: "Sound", value: buds.preset?.name ?? "", isOn: false) {
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(SoftStyle(look: model.settings.look))
                 }
             }
@@ -217,7 +217,7 @@ enum BudsPart {
         switch self {
         case .left: "earbud.left"
         case .right: "earbud.right"
-        case .box: "earbuds.case"
+        case .box: "earbuds.case.fill"
         }
     }
 }

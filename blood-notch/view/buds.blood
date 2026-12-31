@@ -160,15 +160,15 @@ priv fn buds_bars(mut v: ui.View<notch.Msg>, level: u8) {
     }
 }
 
-priv fn buds_preset_look(p: notch.BudsPreset) -> (str, str) {
+priv fn buds_preset_name(p: notch.BudsPreset) -> str {
     match p {
-        .Dirac => ("Dirac Opteo", "wand.and.sparkles")
-        .Rock => ("Rock", "guitars.fill")
-        .Electronic => ("Electronic", "waveform")
-        .Pop => ("Pop", "music.note")
-        .Vocals => ("Vocals", "music.microphone")
-        .Classical => ("Classical", "pianokeys")
-        .Custom => ("Custom", "slider.horizontal.3")
+        .Dirac => "Dirac Opteo"
+        .Rock => "Rock"
+        .Electronic => "Electronic"
+        .Pop => "Pop"
+        .Vocals => "Vocals"
+        .Classical => "Classical"
+        .Custom => "Custom"
     }
 }
 
@@ -182,8 +182,7 @@ priv fn buds_tile(b: notch.Buds, t: BudsTile, look: notch.Look, mut v: ui.View<n
     match t {
         // Blood has no native menu to open, so a press moves to the next preset.
         .Sound => if b.preset is .Some(p) {
-            let (name, symbol) = buds_preset_look(p)
-            view_tile(mut v, "Sound", symbol, name, false, look, .BudsDo(.Preset(buds_next_preset(p)))) { mut v =>
+            view_tile(mut v, "Sound", "hifispeaker.fill", buds_preset_name(p), false, look, .BudsDo(.Preset(buds_next_preset(p)))) { mut v =>
                 v.describe_click_label("Next preset")
                 view_icon(mut v, "chevron.up.chevron.down", 14.0, 10.0, 2u8, view_soft(look))
             }
@@ -233,7 +232,7 @@ priv fn buds_page(s: notch.UiState, b: notch.Buds, mut v: ui.View<notch.Msg>) {
         v.row("battery", ui.Box { h: .Fixed(BUDS_BATTERY) }) { mut v =>
             buds_charge(mut v, "Left", "earbud.left", 16.0, b.left)
             buds_charge(mut v, "Right", "earbud.right", 16.0, b.right)
-            buds_charge(mut v, "Case", "earbuds.case", 13.0, b.box)
+            buds_charge(mut v, "Case", "earbuds.case.fill", 13.0, b.box)
         }
     }
     if b.noise is .Some(n) {
