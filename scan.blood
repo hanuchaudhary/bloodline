@@ -8,13 +8,16 @@ pub struct ScanCaches {
     procs_at_ms: u64 = 0
     claude: notch.ClaudeCache = notch.ClaudeCache.new()
     gemini: notch.GeminiCache = notch.GeminiCache.new()
+    codex: notch.CodexCache = notch.CodexCache.new()
+    opencode: notch.OpencodeCache = notch.OpencodeCache.new()
+    copilot: notch.CopilotCache = notch.CopilotCache.new()
 }
 
-priv const PROCS_EVERY_MS: u64 = 1500
+priv const PROCS_EVERY_MS: u64 = 3000
 priv const POLL_NS: u64 = 250_000_000
 
 /// One pass over all providers, most urgent first.
-pub fn scan_once(home: str, now_ms: u64, mut c: notch.ScanCaches) -> notch.Snapshot needs { std.sys.Fs, std.sys.Process } {
+pub fn scan_once(home: str, now_ms: u64, mut c: notch.ScanCaches) -> notch.Snapshot needs { std.sys.Fs, std.sys.Process, notch.PeekSys } {
     if now_ms >= c.procs_at_ms + PROCS_EVERY_MS || now_ms < c.procs_at_ms {
         c.procs = list_procs()
         c.procs_at_ms = now_ms
@@ -22,6 +25,9 @@ pub fn scan_once(home: str, now_ms: u64, mut c: notch.ScanCaches) -> notch.Snaps
     let out: Vec<notch.Session> = []
     claude_scan(home, now_ms, c.procs, mut c.claude, mut out)
     gemini_scan(home, now_ms, c.procs, mut c.gemini, mut out)
+    codex_scan(home, now_ms, c.procs, mut c.codex, mut out)
+    opencode_scan(home, now_ms, c.procs, mut c.opencode, mut out)
+    copilot_scan(home, now_ms, c.procs, mut c.copilot, mut out)
     sort_sessions(mut out)
     notch.Snapshot { sessions: move out }
 }
@@ -32,7 +38,7 @@ pub fn sort_sessions(mut xs: Vec<notch.Session>) {
 }
 
 /// Runs until the UI closes its end of the pair.
-priv fn scan_loop(move fd: std.os.Fd, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+priv fn scan_loop(move fd: std.os.Fd, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, notch.PeekSys } {
     defer std.os.close_quiet(move fd)
     let caches = notch.ScanCaches {}
     let last = ""
@@ -63,7 +69,7 @@ pub linear struct Feed {
 }
 
 /// Starts the scanner thread.
-pub fn Feed.start(home: str) -> notch.Feed needs { std.sys.Threads, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.os.Errno, std.sys.IoError } {
+pub fn Feed.start(home: str) -> notch.Feed needs { std.sys.Threads, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, notch.PeekSys } fails { std.os.Errno, std.sys.IoError } {
     // A write after the UI hangs up must fail instead of killing the process.
     std.sys.Process.ignore_sigpipe()
     let (mine, theirs) = std.os.unix_pair()?

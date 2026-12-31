@@ -113,7 +113,7 @@ fn shell(a: App, mut sh: ui.app.Shell<Win, notch.Msg>) {
 }
 
 pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, std.sys.Threads.Live, ui.WindowHost, notch.MacSys } {
+    provide { std.sys.Host, std.os.Libc, std.sys.Threads.Live, ui.WindowHost, notch.MacSys, notch.PeekSys } {
         let home = std.sys.Env.var("HOME") ?? "/"
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--scan-once" {

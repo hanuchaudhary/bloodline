@@ -39,6 +39,3 @@ priv fn procs_word(line: str, mut at: u64) -> str {
     while at < line.len() && line.byte(at) != ' ' { at += 1 }
     line[start..at]
 }
-
-/// Whether the executable's file name is `name`.
-pub fn Proc.is_named(p: notch.Proc, name: str) -> bool { notch.project_name(p.command) == name }

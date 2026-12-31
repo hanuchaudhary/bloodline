@@ -4,7 +4,7 @@ Package {
     entry: "notch.main"
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "motion", source: .Blood }]
     ffi: Ffi {
-        symbols: ["notch_mac_*"]
-        macos: Link { c_sources: ["notch_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        symbols: ["notch_mac_*", "notch_ro_*"]
+        macos: Link { c_sources: ["notch_mac.m", "notch_ro.c"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"], libs: ["sqlite3"] }
     }
 }
