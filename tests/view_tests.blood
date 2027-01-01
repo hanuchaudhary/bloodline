@@ -610,3 +610,21 @@ test "a session that the user looks at is no news, and others still are" {
     assert !a.ui.banner_on
     assert !a.ui.see(vt_snap([vt_session("a", .NeedsYou, 50), vt_session("b", .NeedsYou, 50)])).needs && !a.ui.banner_on
 }
+
+test "the only running session finishes in the ears, without a row" {
+    let ends: [notch.Status; 2] = [.Done, .Failed]
+    for status in ends {
+        let a = vt_app([vt_session("a", .Working, 9000), vt_session("rest", .Idle, 9000)], false)
+        let news = a.ui.see(vt_snap([vt_session("a", status, 100), vt_session("rest", .Idle, 9000)]))
+        // The news still has its sound.
+        assert news.finished && !a.ui.banner_on
+        let .Some(e) = ears(a.ui) else { assert false; return }
+        assert e.status == status && e.count == 1
+        assert vt_told(status).ui.banner_on
+    }
+    // A question needs its row, and two that finish together need their names.
+    let b = vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 9000)], false)
+    assert b.ui.see(vt_snap([vt_session("a", .Done, 100), vt_session("b", .Done, 100)])).finished && b.ui.banner_on
+    let c = vt_app([vt_session("a", .Working, 9000)], false)
+    assert c.ui.see(vt_snap([vt_session("a", .NeedsYou, 100)])).needs && c.ui.banner_on
+}

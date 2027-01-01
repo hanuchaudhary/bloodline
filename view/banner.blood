@@ -71,8 +71,16 @@ pub fn UiState.see(mut s: notch.UiState, move snap: notch.Snapshot, looked: [str
         }
     }
     s.snap = move snap
+    if !s.banner_on && all.len() == 1 && view_ears_tell(s, all[0]) { return news }
     view_tell(mut s, move all)
     news
+}
+
+/// Whether the ears already say that `x` has finished, as they do when nothing else runs. A row would only repeat it.
+priv fn view_ears_tell(s: notch.UiState, x: notch.Session) -> bool {
+    for o in s.snap.sessions { if s.settings.shows(o.provider) && (o.status is .Working || o.status is .NeedsYou) { return false } }
+    let .Some(e) = ears(s) else { return false }
+    view_finished(x.status) && e.count == 1 && e.status == x.status && e.provider == x.provider
 }
 
 priv fn view_among(ids: [str], id: str) -> bool {
