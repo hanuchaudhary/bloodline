@@ -15,13 +15,9 @@ priv fn gemini_t_scan(file: str, text: str, now_ms: u64) -> Vec<notch.Session> n
     std.sys.Fs.make_dir_all("$dir/chats")?
     std.sys.write_text("$dir/.project_root", "/w/app")?
     std.sys.write_text("$dir/chats/$file", text)?
-    let procs: Vec<notch.Proc> = [
-        notch.Proc { pid: 5, ppid: 1, tty: "ttys002", command: "gemini" }
-        notch.Proc { pid: 6, ppid: 5, tty: "ttys002", command: "gemini" }
-    ]
     let cache = notch.GeminiCache.new()
     let out: Vec<notch.Session> = []
-    notch.gemini_scan("/h", now_ms, procs.view_of(), mut cache, mut out)
+    gemini_collect("/h", now_ms, [5], 0, mut cache, mut out)
     out
 }
 
@@ -63,10 +59,67 @@ test "legacy files, quiet turns and old files" {
 }
 
 test "without a Gemini process there are no sessions" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, notch.PeekSys } {
         let cache = notch.GeminiCache.new()
         let out: Vec<notch.Session> = []
         notch.gemini_scan("/h", 1, [], mut cache, mut out)
         assert out.is_empty()
+    }
+}
+
+test "a relaunched Gemini counts once" {
+    assert gemini_pids([
+        notch.Proc { pid: 5, ppid: 1, tty: "ttys002", command: "gemini" }
+        notch.Proc { pid: 6, ppid: 5, tty: "ttys002", command: "gemini" }
+    ]) == [5]
+}
+
+const GEMINI_T_TURN: str = "{\"id\":\"1\",\"timestamp\":\"2026-01-02T00:00:01.000Z\",\"type\":\"user\",\"content\":\"hi\"}\n"
+const GEMINI_T_ANSWER: str = "{\"id\":\"2\",\"timestamp\":\"2026-01-02T00:00:05.000Z\",\"type\":\"gemini\",\"content\":\"ok\"}\n"
+const GEMINI_T_RESUME: str = "{\"$$set\":{\"sessionId\":\"g1\"}}\n"
+const GEMINI_T_SUMMARY: str = "{\"$$set\":{\"summary\":\"Old work\",\"memoryScratchpad\":{}}}\n"
+
+/// One file written just now, seen by a CLI that started a minute before.
+priv fn gemini_t_fresh(messages: str) -> Vec<notch.Session> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("gemini")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let dir = std.path.join(tmp.path(), ".gemini/tmp/app/chats")
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, "session-a.jsonl")
+    std.sys.write_text(path, "$GEMINI_T_META$messages")?
+    let now = notch.linetail_ms(std.sys.Fs.stat(path)?.modified)
+    let out: Vec<notch.Session> = []
+    gemini_collect(tmp.path(), now, [5], now - 60_000, mut notch.GeminiCache.new(), mut out)
+    out
+}
+
+test "resuming a Gemini session keeps the time its last turn ended" {
+    provide { std.sys.Host } {
+        let v = gemini_t_fresh("$GEMINI_T_TURN$GEMINI_T_ANSWER$GEMINI_T_RESUME")?
+        assert v.len() == 1 && v[0].status == .Done && v[0].since_ms == 1767312005000
+        // The turn died with the earlier process.
+        v = gemini_t_fresh("$GEMINI_T_TURN$GEMINI_T_RESUME")?
+        assert v.len() == 1 && v[0].status == .Done && v[0].since_ms == 1767312001000
+        v = gemini_t_fresh(GEMINI_T_TURN)?
+        assert v[0].status == .Working
+    }
+}
+
+test "a summary added by a new Gemini does not bring back the session before it" {
+    provide { std.sys.Host } {
+        assert gemini_t_fresh("$GEMINI_T_TURN$GEMINI_T_ANSWER$GEMINI_T_SUMMARY")?.is_empty()
+    }
+}
+
+test "a Gemini file from before the process started is not its session" {
+    provide { std.sys.MemFs } {
+        let _ = gemini_t_scan("session-a.jsonl", GEMINI_T_META, 1000)?
+        let out: Vec<notch.Session> = []
+        gemini_collect("/h", 10_000, [5], 5000, mut notch.GeminiCache.new(), mut out)
+        assert out.is_empty()
+        // The copy that resuming makes of an old `.json` session is not a second session.
+        let _ = gemini_t_scan("session-a.json", "{\"sessionId\":\"g1\",\"messages\":[]}", 1000)?
+        gemini_collect("/h", 1000, [5, 6], 0, mut notch.GeminiCache.new(), mut out)
+        assert out.len() == 1
     }
 }

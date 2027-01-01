@@ -1,7 +1,7 @@
 namespace notch
 
 /// Runs `events` as the log of one session held by pid 50 and returns the sessions shown.
-priv fn copilot_play(home: str, events: [str], mut cache: notch.CopilotCache) -> Vec<notch.Session> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn copilot_play(home: str, events: [str], mut cache: notch.CopilotCache) -> Vec<notch.Session> needs { std.sys.Fs, notch.PeekSys } fails { std.sys.IoError } {
     let dir = std.path.join(home, ".copilot/session-state/s1")
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text(std.path.join(dir, "inuse.50.lock"), "50")?
@@ -27,7 +27,7 @@ const COPILOT_TURN_END: str = r#""type":"assistant.turn_end","data":{"turnId":"0
 const COPILOT_ANSWER: str = r#""type":"assistant.message","data":{"content":"ok","toolRequests":[]}"#
 
 test "copilot turn states" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, notch.PeekSys } {
         let tmp = std.r#test.TempDir.with_prefix("copilot")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path().clone()
@@ -61,13 +61,47 @@ test "copilot turn states" {
 }
 
 test "copilot sessions without a live owner are not shown" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, notch.PeekSys } {
         let tmp = std.r#test.TempDir.with_prefix("copilot")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path().clone()
         let _ = copilot_play(home, [COPILOT_ASK], mut CopilotCache.new())?
         let out: Vec<notch.Session> = []
         copilot_scan(home, 0, [Proc { pid: 51, ppid: 1, tty: "", command: "copilot" }], mut CopilotCache.new(), mut out)
+        assert out.is_empty()
+    }
+}
+
+test "a resumed copilot session waits for its first prompt" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("copilot")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let resume = r#""type":"session.resume","data":{"eventCount":4}"#
+        let v = copilot_play(tmp.path(), [COPILOT_ASK, COPILOT_TURN, COPILOT_ANSWER, COPILOT_TURN_END, resume], mut CopilotCache.new())?
+        assert v.len() == 1 && v[0].status == .Idle && v[0].since_ms == 1767312004000
+    }
+}
+
+test "a copilot lock older than its process belongs to an earlier one" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("copilot")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let me = std.sys.Process.pid()
+        let dir = std.path.join(tmp.path(), ".copilot/session-state/s1")
+        std.sys.Fs.make_dir_all(dir)?
+        let lock = std.path.join(dir, "inuse.$me.lock")
+        std.sys.write_text(lock, "")?
+        let made = notch.linetail_ms(std.sys.Fs.stat(lock)?.modified)
+        let procs = [Proc { pid: me, ppid: 1, tty: "", command: "node" }]
+        let out: Vec<notch.Session> = []
+        copilot_scan(tmp.path(), made, procs, mut CopilotCache.new(), mut out)
+        // Copilot writes no log before the first prompt, so the lock tells the time.
+        assert out.len() == 1 && out[0].status == .Idle && out[0].since_ms == made
+        out.clear()
+        let touch = std.sys.command("/usr/bin/touch")
+        touch.args = ["-t", "202001010000", lock.clone()]
+        let _ = std.sys.Process.run(touch)?
+        copilot_scan(tmp.path(), made, procs, mut CopilotCache.new(), mut out)
         assert out.is_empty()
     }
 }

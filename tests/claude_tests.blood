@@ -1,10 +1,10 @@
 namespace notch
 
 const CLAUDE_T_LOG: str = "/h/.claude/projects/-w-my-app/s1.jsonl"
-const CLAUDE_T_ASK: str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do it\"}}\n"
+const CLAUDE_T_ASK: str = "{\"type\":\"user\",\"timestamp\":\"1970-01-01T00:00:00.012Z\",\"message\":{\"role\":\"user\",\"content\":\"do it\"}}\n"
 const CLAUDE_T_BASH: str = "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"make\",\"description\":\"Build the app\"}}]},\"type\":\"assistant\"}\n"
 const CLAUDE_T_RESULT: str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]}}\n"
-const CLAUDE_T_TEXT: str = "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]},\"type\":\"assistant\"}\n"
+const CLAUDE_T_TEXT: str = "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]},\"timestamp\":\"1970-01-01T00:00:00.015Z\",\"type\":\"assistant\"}\n"
 
 priv fn claude_t_procs() -> Vec<notch.Proc> {
     [notch.Proc { pid: 7, ppid: 1, tty: "ttys001", command: "/bin/claude" }]
@@ -118,11 +118,169 @@ test "a parked session gives way to its background job, and lends it its termina
         let cache = notch.ClaudeCache.new()
         let out: Vec<notch.Session> = []
         notch.claude_scan("/h", 1000, procs.view_of(), mut cache, mut out)
-        assert out.len() == 2
-        for s in out { assert if s.id == "j1-x" { s.pid == 7 && s.status == .Working } else { s.id == "j2-x" && s.pid == 9 } }
+        // No terminal shows the second job, and it has nothing to say.
+        assert out.len() == 1
+        assert out[0].id == "j1-x" && out[0].pid == 7 && out[0].status == .Working
         // Without its job, the terminal's own session shows again.
         out.clear()
         notch.claude_scan("/h", 1000, procs.view_of()[0..1], mut cache, mut out)
         assert out.len() == 1 && out[0].id == "old" && out[0].pid == 7
+    }
+}
+
+test "only a session in the Claude app links to it" {
+    provide { std.sys.MemFs } {
+        let hosted = ",\"status\":\"busy\",\"entrypoint\":\"claude-desktop\",\"hostSessionId\":\"local_a1-b2\""
+        let s = claude_t_one(hosted, "")?
+        assert s.link == "claude://claude.ai/epitaxy/local_a1-b2"
+        let snap = notch.Snapshot { sessions: [s.clone()] }
+        assert session_link(snap, .Claude, "s1") == s.link
+        assert session_link(snap, .Codex, "s1") == ""
+        assert claude_t_one(hosted.replace("claude-desktop", "cli"), "")?.link == ""
+        assert claude_t_one(hosted.replace("a1-b2", "a1/../x?y"), "")?.link == ""
+        assert claude_t_one(",\"status\":\"idle\"", "")?.link == ""
+    }
+}
+
+/// Writes the session file of process `pid`, started at 10000 with a status from `stamp`.
+priv fn claude_t_put(pid: u32, id: str, stamp: u64, extra: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/h/.claude/sessions")?
+    std.sys.write_text("/h/.claude/sessions/$pid.json", "{\"pid\":$pid,\"sessionId\":\"$id\",\"cwd\":\"/w/my.app\",\"startedAt\":10000,\"statusUpdatedAt\":$stamp$extra}")?
+}
+
+/// A transcript with one finished turn, its reply written at `second`.
+priv fn claude_t_turn(id: str, second: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/h/.claude/projects/-w-my-app")?
+    std.sys.write_text("/h/.claude/projects/-w-my-app/$id.jsonl", "$CLAUDE_T_ASK${CLAUDE_T_TEXT.replace("00.015Z", if second < 10 { "0${second}Z" } else { "${second}Z" })}")?
+}
+
+priv fn claude_t_poll(mut cache: notch.ClaudeCache, now_ms: u64) -> Vec<notch.Session> needs { std.sys.Fs } {
+    let procs: Vec<notch.Proc> = []
+    for pid in [7u32, 8u32] { procs.push(notch.Proc { pid, ppid: 1, tty: "", command: "/bin/claude" }) }
+    let out: Vec<notch.Session> = []
+    notch.claude_scan("/h", now_ms, procs.view_of(), mut cache, mut out)
+    out
+}
+
+test "an old chat opened again is idle, and unlisted in the Claude app, until it is prompted" {
+    provide { std.sys.MemFs } {
+        let app = ",\"entrypoint\":\"claude-desktop\""
+        let cache = notch.ClaudeCache.new()
+        claude_t_turn("s1", 0)?
+        claude_t_put(7, "s1", 10060, ",\"status\":\"idle\"")?
+        let cli = claude_t_poll(mut cache, 10100)
+        assert cli.len() == 1 && cli[0].status == .Idle
+        claude_t_put(7, "s1", 10060, "$app,\"status\":\"idle\"")?
+        assert claude_t_poll(mut cache, 10200).is_empty()
+        claude_t_put(7, "s1", 11000, "$app,\"status\":\"busy\"")?
+        assert claude_t_poll(mut cache, 11100)[0].status == .Working
+        claude_t_put(7, "s1", 11000, "$app,\"status\":\"waiting\",\"waitingFor\":\"permission prompt\"")?
+        assert claude_t_poll(mut cache, 11200)[0].status == .NeedsYou
+        claude_t_turn("s1", 12)?
+        claude_t_put(7, "s1", 12500, "$app,\"status\":\"idle\",\"promptedAt\":11000")?
+        let done = claude_t_poll(mut cache, 13000)
+        assert done.len() == 1 && done[0].status == .Done && done[0].since_ms == 12500
+    }
+}
+
+test "an old error, open call or closing line does not outlive its process" {
+    provide { std.sys.MemFs } {
+        let cache = notch.ClaudeCache.new()
+        claude_t_turn("s1", 0)?
+        claude_t_put(7, "s1", 10060, ",\"status\":\"idle\"")?
+        let error = CLAUDE_T_TEXT.replace("\"type\":\"assistant\"", "\"isApiErrorMessage\":true,\"type\":\"assistant\"")
+        std.sys.write_text(CLAUDE_T_LOG, "$CLAUDE_T_ASK$error")?
+        assert claude_t_poll(mut cache, 10100)[0].status == .Idle
+        claude_t_put(7, "s1", 10060, ",\"status\":\"waiting\",\"waitingFor\":\"dialog open\"")?
+        std.sys.write_text(CLAUDE_T_LOG, "$CLAUDE_T_ASK$CLAUDE_T_BASH")?
+        assert claude_t_poll(mut notch.ClaudeCache.new(), 10100)[0].status == .Idle
+        let closing = CLAUDE_T_TEXT.replace("{\"role\"", "{\"model\":\"<synthetic>\",\"role\"").replace("00.015Z", "10.050Z")
+        std.sys.write_text(CLAUDE_T_LOG, "$CLAUDE_T_ASK$closing")?
+        claude_t_put(7, "s1", 10060, ",\"status\":\"idle\"")?
+        assert claude_t_poll(mut notch.ClaudeCache.new(), 10100)[0].status == .Idle
+    }
+}
+
+test "a finished turn keeps its time after a relaunch and after a dialog" {
+    provide { std.sys.MemFs } {
+        claude_t_turn("s1", 12)?
+        claude_t_put(7, "s1", 12500, ",\"status\":\"idle\"")?
+        let cache = notch.ClaudeCache.new()
+        assert claude_t_poll(mut cache, 900000)[0].since_ms == 12500
+        claude_t_put(7, "s1", 910000, ",\"status\":\"waiting\",\"waitingFor\":\"dialog open\"")?
+        let dialog = claude_t_poll(mut cache, 910100)
+        assert dialog[0].status == .Done && dialog[0].since_ms == 12500
+        // A turn between two polls is news.
+        claude_t_turn("s1", 13)?
+        claude_t_put(7, "s1", 920000, ",\"status\":\"idle\"")?
+        assert claude_t_poll(mut cache, 920100)[0].since_ms == 920000
+    }
+}
+
+test "a background job without a terminal leaves soon after it is done" {
+    provide { std.sys.MemFs } {
+        let job = ",\"kind\":\"bg\",\"jobId\":\"j1\",\"promptedAt\":11000"
+        let cache = notch.ClaudeCache.new()
+        claude_t_turn("s1", 12)?
+        claude_t_put(7, "s1", 12500, "$job,\"status\":\"idle\"")?
+        assert claude_t_poll(mut cache, 12500 + DONE_HOLD_MS - 1)[0].status == .Done
+        assert claude_t_poll(mut cache, 12500 + DONE_HOLD_MS).is_empty()
+        assert claude_t_poll(mut notch.ClaudeCache.new(), 900000).is_empty()
+        // A terminal that shows the job keeps it, even one that never took a prompt itself.
+        claude_t_put(8, "host", 10060, ",\"status\":\"idle\",\"parkedJobId\":\"j1\"")?
+        let shown = claude_t_poll(mut cache, 900000)
+        assert shown.len() == 1 && shown[0].status == .Done && shown[0].pid == 8 && shown[0].since_ms == 12500
+        std.sys.Fs.remove("/h/.claude/sessions/8.json")?
+        claude_t_put(7, "s1", 910000, "$job,\"status\":\"busy\"")?
+        assert claude_t_poll(mut cache, 990000)[0].status == .Working
+        let error = CLAUDE_T_TEXT.replace("\"type\":\"assistant\"", "\"isApiErrorMessage\":true,\"type\":\"assistant\"").replace("00.015Z", "14Z")
+        std.sys.write_text(CLAUDE_T_LOG, "$CLAUDE_T_ASK$error")?
+        claude_t_put(7, "s1", 910000, "$job,\"status\":\"idle\"")?
+        assert claude_t_poll(mut notch.ClaudeCache.new(), 990000)[0].status == .Failed
+    }
+}
+
+test "a first turn that ends right after the search for its transcript is done" {
+    provide { std.sys.MemFs } {
+        let cache = notch.ClaudeCache.new()
+        let app = ",\"entrypoint\":\"claude-desktop\""
+        claude_t_put(7, "s1", 11000, "$app,\"status\":\"busy\"")?
+        assert claude_t_poll(mut cache, 11100)[0].status == .Working
+        claude_t_turn("s1", 12)?
+        claude_t_put(7, "s1", 12500, "$app,\"status\":\"idle\"")?
+        let done = claude_t_poll(mut cache, 12600)
+        assert done.len() == 1 && done[0].status == .Done
+    }
+}
+
+test "a session open in two processes is listed once" {
+    provide { std.sys.MemFs } {
+        let cache = notch.ClaudeCache.new()
+        claude_t_turn("s1", 12)?
+        claude_t_put(7, "s1", 12500, ",\"status\":\"idle\"")?
+        // Only looked at in the Claude app, later.
+        let app = ",\"entrypoint\":\"claude-desktop\",\"status\":\"idle\",\"startedAt\":20000"
+        claude_t_put(8, "s1", 20060, app)?
+        let a = claude_t_poll(mut cache, 20100)
+        assert a.len() == 1 && a[0].pid == 7 && a[0].status == .Done && a[0].since_ms == 12500
+        claude_t_put(8, "s1", 21000, app.replace("idle", "busy"))?
+        let b = claude_t_poll(mut cache, 21100)
+        assert b.len() == 1 && b[0].pid == 8 && b[0].status == .Working
+    }
+}
+
+test "after /clear or /resume a process does not finish the turns of another chat" {
+    provide { std.sys.MemFs } {
+        let cache = notch.ClaudeCache.new()
+        let idle = ",\"status\":\"idle\",\"promptedAt\":11000"
+        claude_t_turn("s1", 12)?
+        claude_t_put(7, "s1", 12500, idle)?
+        assert claude_t_poll(mut cache, 13000)[0].status == .Done
+        claude_t_put(7, "s2", 14000, idle)?
+        let cleared = claude_t_poll(mut cache, 14100)
+        assert cleared.len() == 1 && cleared[0].id == "s2" && cleared[0].status == .Idle
+        claude_t_turn("s3", 0)?
+        claude_t_put(7, "s3", 15000, idle)?
+        assert claude_t_poll(mut cache, 15100)[0].status == .Idle
     }
 }

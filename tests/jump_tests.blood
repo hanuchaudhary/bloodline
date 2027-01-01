@@ -133,3 +133,36 @@ test "an agent in a hidden terminal leads to the one its app shows" {
     ]
     assert jump_plan(15, procs).targets == [JumpTarget { kind: .ITerm, app: "/Applications/iTerm.app", tty: "ttys003" }]
 }
+
+test "a link reaches open as one plain argument" {
+    let cmd = jump_link_command("claude://claude.ai/epitaxy/local_a1")
+    assert cmd.args[1] == "/usr/bin/open \"$$1\" >/dev/null 2>&1 &"
+    assert cmd.args[3] == "claude://claude.ai/epitaxy/local_a1"
+}
+
+test "jump never opens the bundle of Claude's command-line tool" {
+    let tool = "/Users/x/.local/share/claude/versions/bundles/2.1.358@abc/claude.app/Contents/MacOS/claude"
+    let procs = [
+        row(10, 1, "", "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+        row(12, 10, "ttys003", "-zsh")
+        row(13, 12, "ttys003", tool)
+        row(14, 13, "", tool)
+        row(15, 14, "ttys000", tool)
+    ]
+    assert jump_plan(15, procs).targets == [JumpTarget { kind: .ITerm, app: "/Applications/iTerm.app", tty: "ttys003" }]
+    procs[2].ppid = 1
+    assert jump_plan(15, procs) == JumpPlan {}
+}
+
+test "jump leaves the nested tool for the desktop app, and finds apps outside /Applications" {
+    let procs = [
+        row(10, 1, "", "/Applications/Claude.app/Contents/MacOS/Claude")
+        row(11, 10, "", "/Applications/Claude.app/Contents/Helpers/disclaimer")
+        row(12, 11, "", "/Users/x/Library/Application Support/Claude/claude-code/2.1.0/claude.app/Contents/MacOS/claude")
+    ]
+    assert jump_plan(12, procs).targets == [JumpTarget { kind: .App, app: "/Applications/Claude.app", tty: "" }]
+    for app in ["/Users/x/Applications/Term.app", "/System/Applications/Term.app", "/Users/x/src/term/.build/debug/Term.app"] {
+        let own = [row(20, 1, "", "$app/Contents/MacOS/Term"), row(21, 20, "ttys004", "claude")]
+        assert jump_plan(21, own).targets == [JumpTarget { kind: .App, app: app.clone(), tty: "ttys004" }]
+    }
+}

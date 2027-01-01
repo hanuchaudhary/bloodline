@@ -17,6 +17,8 @@ pub enum Msg {
     ShowSettings(bool)
     SetLook(notch.Look)
     ToggleProvider(notch.Provider)
+    ToggleSounds
+    ToggleLogin
     /// The earbuds changed or sent bytes.
     BudsFed
     /// A step in talking to the earbuds is due.
@@ -25,6 +27,8 @@ pub enum Msg {
     HoldDue
     ShowBuds(bool)
     BudsDo(notch.BudsCommand)
+    /// The banner has shown what finished for long enough.
+    BannerDue
     Quit
 }
 
@@ -33,12 +37,20 @@ pub struct UiState {
     pub settings: notch.Settings = notch.Settings {}
     pub expanded: bool = false
     pub settings_open: bool = false
+    /// As macOS has it, since the user can change it in System Settings too.
+    pub login: notch.Login = .Off
     /// Paired earbuds, connected or not.
     pub buds: Option<notch.Buds> = .None
     pub buds_open: bool = false
     /// The earbuds page opened by itself, so it closes by itself until the pointer comes.
     pub buds_brief: bool = false
+    /// What the closed notch says has just finished or needs the user, the one it names first. Kept while the row fades out.
+    pub banner: Vec<notch.Session> = []
+    /// Stays on under a list opened from the banner, so that the shape opens from the banner's size without a dip.
+    pub banner_on: bool = false
     pub now_ms: u64 = 0
+    /// When Bloodline started. What finished earlier is old news.
+    pub started_ms: u64 = 0
     pub notch_w: f32 = 185.0
     pub notch_h: f32 = 32.0
     pub has_notch: bool = true
@@ -102,12 +114,19 @@ pub struct Ears {
     pub since_ms: u64
 }
 
+/// Whether a session that finished at `since_ms` is still news. A time ahead of the clock counts by its distance, so
+/// that a clock set back cannot hold the ears open.
+priv fn just_ended(now_ms: u64, since_ms: u64) -> bool {
+    let apart = if now_ms > since_ms { now_ms - since_ms } else { since_ms - now_ms }
+    apart < DONE_HOLD_MS
+}
+
 /// `None` when nothing is worth holding the ears open for.
 pub fn ears(s: notch.UiState) -> Option<notch.Ears> {
     let best: Option<notch.Ears> = .None
     for x in s.snap.sessions {
         if !s.settings.shows(x.provider) || x.status is .Idle { continue }
-        if x.status is .Done && s.now_ms >= x.since_ms + DONE_HOLD_MS { continue }
+        if x.status is .Done && (x.since_ms < s.started_ms || !just_ended(s.now_ms, x.since_ms)) { continue }
         best = match best {
             .None => .Some(notch.Ears { provider: x.provider, status: x.status, count: 1, since_ms: x.since_ms })
             .Some(b) => if x.status.rank() < b.status.rank() {
@@ -156,7 +175,7 @@ priv fn view_has_ears(s: notch.UiState) -> bool { ears(s) is .Some(_) || shows_b
 
 priv fn view_open_h(s: notch.UiState) -> f32 {
     let inner = if view_buds_page(s) is .Some(b) { buds_page_h(b) + VIEW_MARGIN }
-        else if s.settings_open { VIEW_BAR + VIEW_ORB + VIEW_SPACE + VIEW_TILE + VIEW_SPACE + VIEW_MARGIN }
+        else if s.settings_open { VIEW_BAR + VIEW_ORB + 2.0 * (VIEW_SPACE + VIEW_TILE) + VIEW_SPACE + VIEW_MARGIN }
         else { view_list_h(view_count(s)) + VIEW_BAR + 4.0 }
     view_band(s) + inner
 }
@@ -170,7 +189,8 @@ priv fn view_rest_w(s: notch.UiState, open_ears: f32) -> f32 {
 pub fn collapsed_size(s: notch.UiState) -> ui.Size {
     let e: f32 = if view_has_ears(s) { 1.0 } else { 0.0 }
     let h = if s.has_notch { s.notch_h } else { VIEW_PILL_H + VIEW_PILL_TOP }
-    ui.Size { w: view_rest_w(s, e) + 24.0, h: h + 2.0 }
+    let w = if s.banner_on { view_banner_w(s) } else { view_rest_w(s, e) }
+    ui.Size { w: w + 24.0, h: h + 2.0 + if s.banner_on { VIEW_BANNER_H } else { 0.0 } }
 }
 
 /// The window that holds the open shape, with room for overshoot and its shadow.
@@ -189,16 +209,19 @@ pub fn ear_spot(s: notch.UiState) -> (f32, f32) {
 
 /// Milliseconds until the collapsed notch next looks different.
 pub fn next_change_ms(s: notch.UiState) -> u64 {
-    let wait: u64 = 30_000
-    for x in s.snap.sessions {
-        if !s.settings.shows(x.provider) || x.status is .Idle { continue }
-        let age = if s.now_ms > x.since_ms { s.now_ms - x.since_ms } else { 0 }
-        if x.status is .Done {
-            if age >= DONE_HOLD_MS { continue }
-            wait = std.num.min<u64>(wait, DONE_HOLD_MS - age)
+    // The user may turn to the session on the banner, which then goes.
+    let wait: u64 = if s.banner_on { 1000 } else { 30_000 }
+    if ears(s) is .Some(e) {
+        // The finished session that started the ears leaves them first.
+        if e.status is .Done { wait = std.num.min<u64>(wait, e.since_ms + DONE_HOLD_MS - s.now_ms) }
+        // A count stands in for the time when several sessions share the ears.
+        if e.count == 1 {
+            let left = if s.now_ms < e.since_ms { e.since_ms - s.now_ms + 1000 } else {
+                let age = s.now_ms - e.since_ms
+                if age < 60_000 { 1000 - age % 1000 } else { 60_000 - age % 60_000 }
+            }
+            wait = std.num.min<u64>(wait, left)
         }
-        if age < 60_000 { wait = std.num.min<u64>(wait, 1000 - age % 1000) }
-        else { wait = std.num.min<u64>(wait, 60_000 - age % 60_000) }
     }
     std.num.max<u64>(wait, 50)
 }

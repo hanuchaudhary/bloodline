@@ -23,6 +23,10 @@ pub extern service MacSys {
     fn rings(at: [f32], still: bool, size: f32) = "notch_mac_rings"
     fn glass(on: bool, mid: f32, top: f32, w: f32, h: f32, radius: f32) = "notch_mac_glass"
     fn highlight(at: [f32], radius: f32, level: f32, moved: bool) = "notch_mac_highlight"
+    fn sound(needs: bool) = "notch_mac_sound"
+    fn login() -> u32 = "notch_mac_login"
+    fn set_login(on: bool) = "notch_mac_set_login"
+    fn front(mut out: [u8]) -> u32 = "notch_mac_front"
 }
 
 /// Pointer position in global bottom-left points.
@@ -73,3 +77,13 @@ pub fn show_highlight(h: Option<notch.Highlight>, moved: bool) needs { notch.Mac
 pub fn show_glass(on: bool, d: notch.Display, top: f32, size: ui.Size, radius: f32) needs { notch.MacSys } {
     MacSys.glass(on, d.x + d.w / 2.0, top, size.w, size.h, radius)
 }
+
+/// Plays the sound for an agent that needs the user, or for one that finished.
+pub fn play_sound(needs: bool) needs { notch.MacSys } { MacSys.sound(needs) }
+
+pub fn login_state() -> notch.Login needs { notch.MacSys } {
+    match MacSys.login() { 1 => .On, 2 => .Blocked, _ => .Off }
+}
+
+/// Changes whether macOS opens Bloodline at login. Opens System Settings when only the user can allow it.
+pub fn set_login(on: bool) needs { notch.MacSys } { MacSys.set_login(on) }

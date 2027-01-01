@@ -1,7 +1,8 @@
 # Bloodline
 
 Your coding agents, alive in the MacBook notch. Bloodline shows what Claude Code, Codex, OpenCode, Copilot CLI and Gemini CLI
-are doing, tells you when one needs you, and jumps to its terminal with a click. It also shows and controls Nothing and CMF
+are doing, tells you when one needs you or finishes, and jumps to its terminal or the Claude app with a click. When a session
+finishes or needs you, the closed notch grows by a row to say so, with a sound you can turn off. It also shows and controls Nothing and CMF
 earbuds, tested with CMF Buds 2.
 
 It only reads the agents' own files, and never writes to them.

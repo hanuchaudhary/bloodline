@@ -13,4 +13,15 @@ pub struct Settings {
     pub opencode: bool = true
     pub copilot: bool = true
     pub gemini: bool = true
+    /// A sound when an agent finishes or needs the user.
+    pub sounds: bool = true
+}
+
+/// Whether macOS opens Bloodline at login.
+@derive(Copy, Eq, Show)
+pub enum Login {
+    Off
+    On
+    /// Asked for, but turned off in System Settings.
+    Blocked
 }

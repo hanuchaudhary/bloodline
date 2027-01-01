@@ -71,7 +71,7 @@ priv fn shot_state(sessions: Vec<notch.Session>, expanded: bool) -> notch.UiStat
 
 /// Draws `s` at rest through the native renderer and writes it to `path`.
 pub fn render_png(s: notch.UiState, path: str) -> bool needs { ui.WindowHost, notch.MacSys } {
-    let size = if s.expanded { expanded_size(s) } else { ui.Size { w: 360.0, h: 64.0 } }
+    let size = if s.expanded { expanded_size(s) } else { ui.Size { w: 360.0, h: if s.banner_on { 104.0 } else { 64.0 } } }
     let a = Shot { ui: s.clone(), w: size.w, h: size.h }
     let b = Shot { ui: s.clone(), w: size.w, h: size.h }
     shot_series(move a, move b, [900], [path.clone()])
@@ -152,6 +152,24 @@ pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     pill_open.settings.look = .Glass
     ok = render_png(pill_open, "${dir}/pill_expanded.png") && ok
 
+    let told = shot_state([work.clone()], false)
+    told.banner = [shot_session(.Codex, "b", "Fix login redirect", .Done, "", 0)]
+    told.banner_on = true
+    ok = render_png(told, "${dir}/banner_done.png") && ok
+    let told_pill = told.clone()
+    told_pill.has_notch = false
+    ok = render_png(told_pill, "${dir}/banner_pill.png") && ok
+    let told_bad = notch.UiState { banner: [fail.clone()], snap: notch.Snapshot { sessions: [fail.clone(), work.clone()] }, ..told.clone() }
+    ok = render_png(told_bad, "${dir}/banner_failed.png") && ok
+    let told_long = notch.UiState { banner: [
+        shot_session(.Claude, "f", "Investigate why the nightly integration build fails on arm64 runners", .Failed, "", 0), done.clone()
+    ], ..told.clone() }
+    ok = render_png(told_long, "${dir}/banner_long.png") && ok
+    let told_ask = notch.UiState { banner: [need.clone()], snap: notch.Snapshot { sessions: [need.clone(), work.clone()] }, ..told.clone() }
+    ok = render_png(told_ask, "${dir}/banner_asks.png") && ok
+    let asks_long = shot_session(.Claude, "g", "Investigate why the nightly integration build fails", .NeedsYou, "Needs permission: rm -rf node_modules && npm install --legacy-peer-deps", 3)
+    ok = render_png(notch.UiState { banner: [asks_long, done.clone()], has_notch: false, ..told_ask.clone() }, "${dir}/banner_asks_long.png") && ok
+
     let size = expanded_size(shot_state(mixed, true))
     let paths: Vec<str> = []
     for i in 0..6u64 { paths.push("${dir}/open_${i}.png") }
@@ -161,5 +179,17 @@ pub fn render_all(dir: str) -> bool needs { ui.WindowHost, notch.MacSys } {
     for i in 0..6u64 { paths[i] = "${dir}/close_${i}.png" }
     let c = Shot { ui: shot_state(mixed, true), w: size.w, h: size.h }
     let d = Shot { ui: shot_state(mixed, false), w: size.w, h: size.h }
-    shot_series(move c, move d, [0, 50, 100, 150, 250, 400], paths) && ok
+    ok = shot_series(move c, move d, [0, 50, 100, 150, 250, 400], paths) && ok
+    // The banner growing, shrinking, and opening into the list, with and without a notch.
+    for (base, name) in [(told, "banner"), (told_pill, "banner_pill")] {
+        let off = notch.UiState { banner_on: false, ..base.clone() }
+        let full = notch.UiState { expanded: true, ..base.clone() }
+        for (from, to, step) in [(off.clone(), base.clone(), "in"), (base.clone(), off.clone(), "out"), (base.clone(), full, "open")] {
+            for i in 0..6u64 { paths[i] = "${dir}/${name}_${step}_${i}.png" }
+            let e = Shot { ui: from.clone(), w: size.w, h: size.h }
+            let f = Shot { ui: to.clone(), w: size.w, h: size.h }
+            ok = shot_series(move e, move f, [0, 50, 100, 150, 250, 400], paths) && ok
+        }
+    }
+    ok
 }

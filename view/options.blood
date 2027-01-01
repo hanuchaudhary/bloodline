@@ -1,4 +1,4 @@
-/// The settings page of the open panel: which agents show, and the panel's look.
+/// The settings page of the open panel: which agents show, the panel's look, sounds and opening at login.
 namespace notch
 
 priv fn opt_agent(s: notch.UiState, p: notch.Provider, mut v: ui.View<notch.Msg>) {
@@ -51,6 +51,17 @@ priv fn view_settings(s: notch.UiState, mut v: ui.View<notch.Msg>) {
     v.row("look", ui.Box { h: .Fixed(VIEW_TILE), gap: VIEW_SPACE }) { mut v =>
         opt_look(s, mut v, .Black, "Black", "circle.fill", "Solid")
         opt_look(s, mut v, .Glass, "Glass", "circle.bottomhalf.filled", "Clears below")
+    }
+    v.spacer("gap2", .Fill, .Fixed(VIEW_SPACE))
+    v.row("more", ui.Box { h: .Fixed(VIEW_TILE), gap: VIEW_SPACE }) { mut v =>
+        let heard = s.settings.sounds
+        view_tile(mut v, "Sounds", if heard { "speaker.wave.2.fill" } else { "speaker.slash.fill" }, if heard { "On" } else { "Off" }, heard, s.settings.look, .ToggleSounds) { mut v =>
+            v.describe_switch(heard)
+        }
+        let login = match s.login { .On => "On", .Off => "Off", .Blocked => "Allow in Settings" }
+        view_tile(mut v, "Open at login", "laptopcomputer", login, s.login is .On, s.settings.look, .ToggleLogin) { mut v =>
+            v.describe_switch(s.login is .On)
+        }
     }
     v.spacer("foot", .Fill, .Fixed(VIEW_SPACE))
 }

@@ -1,0 +1,36 @@
+namespace notch
+
+priv fn ft_session(id: str, pid: u32, link: str) -> notch.Session {
+    notch.Session {
+        provider: .Claude, id: id.clone(), title: id.clone(), project: "p", cwd: "/p", status: .Done, activity: ""
+        since_ms: 1, updated_ms: 1, pid, link: link.clone()
+    }
+}
+
+test "a session is looked at when its terminal, or its chat in the Claude app, is in front" {
+    // A real folder, since the rule reads when files were written.
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("notch-front")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().clone()
+        let org = "$home/Library/Application Support/Claude/claude-code-sessions/a/b"
+        std.sys.Fs.make_dir_all(org)?
+        std.sys.write_text("$org/local_1.json", "{\"title\":\"x\",\"lastFocusedAt\":100}")?
+        std.sys.write_text("$org/local_2.json", "{\"lastFocusedAt\":200}")?
+        std.sys.write_text("$org/local_3.json", "{\"title\":\"never\"}")?
+        let procs: Vec<Proc> = [
+            Proc { pid: 10, ppid: 1, tty: "", command: "/Applications/iTerm.app/Contents/MacOS/iTerm2" }
+            Proc { pid: 11, ppid: 10, tty: "ttys001", command: "claude" }
+            Proc { pid: 20, ppid: 1, tty: "", command: "/Applications/Claude.app/Contents/MacOS/Claude" }
+            Proc { pid: 21, ppid: 20, tty: "", command: "/x/claude.app/Contents/MacOS/claude" }
+        ]
+        let link = "claude://claude.ai/epitaxy/local_"
+        let all = [ft_session("t", 11, ""), ft_session("one", 21, "${link}1"), ft_session("two", 21, "${link}2"), ft_session("three", 21, "${link}3"), ft_session("lost", 0, "")]
+        assert looked_at(home, "/Applications/iTerm.app", all, procs) == ["t"]
+        assert looked_at(home, "/Applications/Claude.app", all, procs) == ["two"]
+        assert looked_at(home, "/Applications/Safari.app", all, procs).is_empty()
+        assert looked_at(home, "", all, procs).is_empty()
+        // Without the app's notes nothing counts as looked at, so no news is lost.
+        assert looked_at("/none", "/Applications/Claude.app", all, procs).is_empty()
+    }
+}

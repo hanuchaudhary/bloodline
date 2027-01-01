@@ -7,7 +7,9 @@ namespace notch
 
 const CODEX_TITLE_MS: u64 = 5000
 const CODEX_FIND_MS: u64 = 2000
-const CODEX_GATE_MS: u64 = 1000
+/// How long a command may go without a process before it must be waiting for approval. Longer than the process table
+/// takes to refresh, or a command that runs would seem to wait.
+const CODEX_GATE_MS: u64 = 2500
 /// How long to trust the list of open threads; asking for it is the costly part of a poll.
 const CODEX_OWNERS_MS: u64 = 1000
 
@@ -30,6 +32,10 @@ struct CodexOwner {
     /// Rollout path, empty when only the lock is open.
     path: str = ""
     pid: u32 = 0
+    /// Held by the shared daemon, which keeps a thread for half an hour after its window closed.
+    daemon: bool = false
+    /// When the process opened the thread, which is when it made the lock file; `0` without one.
+    loaded_ms: u64 = 0
 }
 
 struct CodexTrack {
@@ -45,6 +51,8 @@ struct CodexTrack {
     name: str = ""
     first_message: str = ""
     turn: notch.AgentTurn = notch.AgentTurn {}
+    /// Time of the newest line.
+    last_ms: u64 = 0
     phase: str = "Thinking"
     errored: bool = false
     /// Escalations go to the user, not to a reviewer model.
@@ -69,9 +77,14 @@ pub fn codex_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.
         for p in procs {
             let name = notch.project_name(p.command)
             if name != "codex" && !name.starts_with("codex-") { continue }
+            let daemon = p.tty.is_empty() && p.command.contains("/app-server-daemon/")
             for path in peek_open_files(p.pid, "/.codex/") {
-                if codex_owner(path, p.pid) is .Some(o) { codex_own(mut cache.owners, o.clone()) }
+                if codex_owner(path, p.pid) is .Some(o) { codex_own(mut cache.owners, CodexOwner { daemon, ..o.clone() }) }
             }
+        }
+        for o in mut cache.owners {
+            let lock = (try std.sys.Fs.stat(std.path.join(home, ".codex/thread-writer-locks/${o.id}.lock"))).ok()
+            if lock is .Some(st) { o.loaded_ms = notch.linetail_ms(st.modified) }
         }
         cache.windows = []
         for p in procs {
@@ -85,21 +98,22 @@ pub fn codex_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.
     codex_collect(home, now_ms, procs, owners, mut cache, mut out)
 }
 
-/// The thread an open file belongs to.
+/// The thread an open file belongs to. `thread/revert` moves a thread to `rollout-<time>-<id>_<revision>.jsonl`.
 priv fn codex_owner(path: str, pid: u32) -> Option<notch.CodexOwner> {
     let leaf = notch.project_name(path)
     if path.contains("/thread-writer-locks/") {
         if leaf.len() != 41 || !leaf.ends_with(".lock") { return .None }
         return .Some(CodexOwner { id: leaf[0..36].clone(), pid })
     }
-    if !path.contains("/sessions/") || !leaf.starts_with("rollout-") || !leaf.ends_with(".jsonl") || leaf.len() < 50 { return .None }
-    .Some(CodexOwner { id: leaf[leaf.len() - 42..leaf.len() - 6].clone(), path: path.clone(), pid })
+    if !path.contains("/sessions/") || !leaf.starts_with("rollout-") || !leaf.ends_with(".jsonl") || leaf.len() < 70 { return .None }
+    .Some(CodexOwner { id: leaf[28..64].clone(), path: path.clone(), pid })
 }
 
 priv fn codex_own(mut owners: Vec<notch.CodexOwner>, move o: notch.CodexOwner) {
     for i in 0..owners.len() {
         if owners[i].id == o.id {
-            if owners[i].path.is_empty() { owners[i].path = o.path.clone() }
+            // Paths sort by time, and the newest file is the one in use.
+            if o.path > owners[i].path { owners[i].path = o.path.clone() }
             return
         }
     }
@@ -111,6 +125,7 @@ priv fn codex_collect(home: str, now_ms: u64, procs: [notch.Proc], owners: [notc
     for o in owners {
         let at = codex_track(mut cache, o)
         codex_follow(home, now_ms, o, mut cache.tracks[at])
+        codex_cut_off(o.loaded_ms, mut cache.tracks[at])
     }
     cache.tracks.retain { t => t.seen }
     codex_titles(home, now_ms, mut cache)
@@ -119,9 +134,29 @@ priv fn codex_collect(home: str, now_ms: u64, procs: [notch.Proc], owners: [notc
         if cache.tracks[i].tail.modified_ms + AGENTLOG_DAY_MS < now_ms { continue }
         let pid = codex_pid(owners, cache.tracks[i].id)
         let blocked = codex_blocked(now_ms, pid, procs, mut cache.tracks[i])
+        if codex_left(now_ms, owners, cache.windows, cache.tracks[i]) { continue }
         let shown = if codex_has_tty(procs, pid) { pid } else { codex_window(cache.windows, cache.tracks[i].id, cache.tracks[i].cwd) ?? pid }
         out.push(codex_session(cache.tracks[i], shown, blocked))
     }
+}
+
+/// A turn from before its process opened the thread died with an earlier process: Codex does not record that end.
+priv fn codex_cut_off(loaded_ms: u64, mut t: notch.CodexTrack) {
+    if t.turn.status is .Working && t.last_ms > 0 && t.last_ms < loaded_ms { t.turn.enter(.Done, t.last_ms) }
+}
+
+/// Whether only the daemon still holds a resting thread: no window has been open since its last sign of life.
+/// A turn that has just ended stays for a moment, so that its end is seen.
+priv fn codex_left(now_ms: u64, owners: [notch.CodexOwner], windows: [notch.CodexWindow], t: notch.CodexTrack) -> bool {
+    if t.turn.status is .Working || just_ended(now_ms, t.turn.since) { return false }
+    for o in owners {
+        if o.id != t.id { continue }
+        if !o.daemon { return false }
+        let sign = std.num.max(o.loaded_ms, t.tail.modified_ms)
+        for w in windows { if w.started_ms <= sign { return false } }
+        return true
+    }
+    false
 }
 
 priv fn codex_pid(owners: [notch.CodexOwner], id: str) -> u32 {
@@ -206,6 +241,12 @@ priv fn codex_track(mut cache: notch.CodexCache, o: notch.CodexOwner) -> u64 {
 
 /// Read what the rollout gained since the last poll.
 priv fn codex_follow(home: str, now_ms: u64, o: notch.CodexOwner, mut t: notch.CodexTrack) needs { std.sys.Fs } {
+    if !o.path.is_empty() && !t.path.is_empty() && o.path != t.path {
+        t.path = ""
+        t.tail = LineTail {}
+        t.turn = AgentTurn {}
+        t.last_ms = 0
+    }
     if t.path.is_empty() {
         t.path = o.path.clone()
         if t.path.is_empty() && t.searched_ms + CODEX_FIND_MS <= now_ms {
@@ -234,14 +275,17 @@ priv fn codex_find(home: str, id: str, days: u64) -> str needs { std.sys.Fs } {
     let root = std.path.join(home, ".codex/sessions")
     let left = days
     let want = "-$id.jsonl"
+    let reverted = "-${id}_"
     for y in codex_dirs(root) {
         for m in codex_dirs(y) {
             for d in codex_dirs(m) {
                 if left == 0 { return "" }
                 left -= 1
+                let found = ""
                 for f in std.sys.Fs.list(d) catch { std.sys.IoError { .. } => [] } {
-                    if f.name.ends_with(want) { return std.path.join(d, f.name) }
+                    if (f.name.ends_with(want) || f.name.contains(reverted)) && f.name > found { found = f.name.clone() }
                 }
+                if !found.is_empty() { return std.path.join(d, found) }
             }
         }
     }
@@ -282,6 +326,7 @@ priv fn codex_line(line: [u8], mut t: notch.CodexTrack) {
     let kind = agentlog_str(c, "type")
     if !(kind == "event_msg" || kind == "response_item" || kind == "turn_context") { return }
     let at = agentlog_time(c, "timestamp")
+    t.last_ms = std.num.max(t.last_ms, at)
     let .Some(p) = (try c.field("payload")).ok() else { return }
     if kind == "turn_context" {
         let cwd = agentlog_str(p, "cwd")
@@ -301,8 +346,8 @@ priv fn codex_event(what: str, p: std.json.Cursor, at: u64, mut t: notch.CodexTr
             t.phase = "Thinking"
             t.errored = false
         }
-        "task_complete" | "turn_complete" => t.turn.enter(if t.errored || agentlog_has(p, "error") { .Failed } else { .Done }, at)
-        "turn_aborted" => t.turn.enter(if agentlog_has(p, "error") || agentlog_str(p, "reason") == "budget_limited" { .Failed } else { .Done }, at)
+        "task_complete" | "turn_complete" => t.turn.enter(if t.errored || agentlog_has(p, "error") { .Failed } else { .Done }, codex_ended(p, at))
+        "turn_aborted" => t.turn.enter(if agentlog_has(p, "error") || agentlog_str(p, "reason") == "budget_limited" { .Failed } else { .Done }, codex_ended(p, at))
         "error" => { t.errored = true }
         "thread_name_updated" => {
             let name = agentlog_str(p, "thread_name")
@@ -318,6 +363,13 @@ priv fn codex_event(what: str, p: std.json.Cursor, at: u64, mut t: notch.CodexTr
         }
         _ => ()
     }
+}
+
+/// When a turn ended. A fork copies the lines of its parent and stamps them with the time of the copy, but the event
+/// itself keeps the true time, in whole seconds.
+priv fn codex_ended(p: std.json.Cursor, at: u64) -> u64 {
+    let end = agentlog_u64(p, "completed_at") * 1000
+    if end > 0 && end + 2000 < at { end } else { at }
 }
 
 priv fn codex_first(text: str, mut t: notch.CodexTrack) {

@@ -1,6 +1,7 @@
 // Display, pointer and accessibility queries for mac.blood. Call them on the main thread.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <stdint.h>
 
 void notch_mac_mouse(float *out, size_t len) {
@@ -298,5 +299,47 @@ void notch_mac_glass(bool on, float mid, float top, float w, float h, float radi
                 panel.animator.alphaValue = 1;
             }];
         });
+    }
+}
+
+void notch_mac_sound(bool needs) {
+    @autoreleasepool {
+        NSSound *s = [NSSound soundNamed:needs ? @"Ping" : @"Glass"];
+        // A sound that is still playing would ignore the second call.
+        [s stop];
+        s.volume = 0.5;
+        [s play];
+    }
+}
+
+// 0 off, 1 on, 2 waiting for the user's approval in System Settings.
+uint32_t notch_mac_login(void) {
+    @autoreleasepool {
+        switch (SMAppService.mainAppService.status) {
+            case SMAppServiceStatusEnabled: return 1;
+            case SMAppServiceStatusRequiresApproval: return 2;
+            default: return 0;
+        }
+    }
+}
+
+void notch_mac_set_login(bool on) {
+    @autoreleasepool {
+        SMAppService *app = SMAppService.mainAppService;
+        NSError *error = nil;
+        BOOL ok = on ? [app registerAndReturnError:&error] : [app unregisterAndReturnError:&error];
+        if (on && app.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
+        else if (!ok) NSLog(@"bloodline: could not change opening at login: %@", error.localizedDescription);
+    }
+}
+
+// Writes the bundle path of the app in front and returns its length, or 0.
+uint32_t notch_mac_front(uint8_t *out, size_t len) {
+    @autoreleasepool {
+        const char *path = NSWorkspace.sharedWorkspace.frontmostApplication.bundleURL.path.UTF8String;
+        size_t n = path ? strlen(path) : 0;
+        if (n == 0 || n > len) return 0;
+        memcpy(out, path, n);
+        return (uint32_t)n;
     }
 }

@@ -109,6 +109,12 @@ test "codex owners come from lock and rollout paths" {
     let path = "/h/.codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-$CODEX_TEST_ID.jsonl"
     let file = codex_owner(path, 7)
     assert file is .Some(o) && o.id == CODEX_TEST_ID && o.path == path
+    let reverted = "/h/.codex/sessions/2026/01/02/rollout-2026-01-03T00-00-00-${CODEX_TEST_ID}_01900000-0000-7000-8000-000000000002.jsonl"
+    let moved = codex_owner(reverted, 7)
+    assert moved is .Some(o) && o.id == CODEX_TEST_ID && o.path == reverted
+    let owners: Vec<notch.CodexOwner> = []
+    for p in [reverted.clone(), path.clone()] { if codex_owner(p, 7) is .Some(o) { codex_own(mut owners, o.clone()) } }
+    assert owners.len() == 1 && owners[0].path == reverted
     assert codex_owner("/h/.codex/thread-writer-locks/.coordination.lock", 7) is .None
     assert codex_owner("/h/.codex/logs_2.sqlite", 7) is .None
 }
@@ -125,7 +131,9 @@ test "a held lock file ties a codex thread to its process" {
         let tmp = std.r#test.TempDir.with_prefix("codex")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path().clone()
-        let _ = codex_play(home, [codex_event_line(1, CODEX_START)], [], mut CodexCache.new())?
+        // Ahead of the lock, as in a turn that this process runs.
+        let start = codex_event_line(1, CODEX_START).replace("2026-", "2099-")
+        let _ = codex_play(home, [start], [], mut CodexCache.new())?
         let locks = std.path.join(home, ".codex/thread-writer-locks")
         std.sys.Fs.make_dir_all(locks)?
         let lock = std.path.join(locks, "$CODEX_TEST_ID.lock")
@@ -160,4 +168,73 @@ test "a daemon thread belongs to the window opened just before it in the same fo
     assert codex_window(ws, id, "/x/c") == .None
     let resumed: Vec<notch.CodexWindow> = [ws[2].clone()]
     assert codex_window(resumed, id, "/x/a") == .Some(3)
+}
+
+test "a copied codex turn ended when its parent's did" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("codex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // 2026-01-01T23:59:00Z, in a line stamped a minute later.
+        let done = codex_event_line(5, r#"{"type":"task_complete","turn_id":"t","completed_at":1767311940}"#)
+        let v = codex_play(tmp.path(), [codex_event_line(5, CODEX_START), done], [], mut CodexCache.new())?
+        assert v[0].status == .Done && v[0].since_ms == 1767311940000
+        // Whole seconds only: a turn that ends now keeps the exact time of its line.
+        done = codex_event_line(5, r#"{"type":"task_complete","turn_id":"t","completed_at":1767312004}"#)
+        v = codex_play(tmp.path(), [codex_event_line(1, CODEX_START), done], [], mut CodexCache.new())?
+        assert v[0].status == .Done && v[0].since_ms == 1767312005000
+    }
+}
+
+test "a codex turn from before its process opened the thread is over" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("codex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let v = codex_play(home, [codex_event_line(1, CODEX_START)], [], mut CodexCache.new())?
+        assert v[0].status == .Working
+        let cache = CodexCache.new()
+        let out: Vec<notch.Session> = []
+        // Reverting starts a new file, which is then the one to read.
+        let moved = std.path.join(home, ".codex/sessions/2026/01/02/rollout-2026-01-02T00-00-30-${CODEX_TEST_ID}_01900000-0000-7000-8000-000000000002.jsonl")
+        assert codex_find(home, CODEX_TEST_ID, 9).ends_with("$CODEX_TEST_ID.jsonl")
+        std.sys.write_text(moved, "")?
+        assert codex_find(home, CODEX_TEST_ID, 9) == moved
+        std.sys.Fs.remove(moved)?
+        let owner = CodexOwner { id: CODEX_TEST_ID, pid: 50, loaded_ms: 1767312060000 }
+        codex_collect(home, v[0].updated_ms, [], [owner.clone()], mut cache, mut out)
+        assert out[0].status == .Done && out[0].since_ms == 1767312001000
+    }
+}
+
+test "a daemon thread goes with its window unless a turn runs" {
+    provide { std.sys.Host, notch.PeekSys } {
+        let tmp = std.r#test.TempDir.with_prefix("codex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let start = codex_event_line(1, CODEX_START)
+        let now = codex_play(home, [start.clone()], [], mut CodexCache.new())?[0].updated_ms
+        let owner = CodexOwner { id: CODEX_TEST_ID, pid: 50, daemon: true }
+        let cache = CodexCache.new()
+        let out: Vec<notch.Session> = []
+        codex_collect(home, now, [], [owner.clone()], mut cache, mut out)
+        assert out.len() == 1 && out[0].status == .Working
+
+        let done = codex_event_line(5, r#"{"type":"task_complete","turn_id":"t"}"#)
+        now = codex_play(home, [start.clone(), done], [], mut CodexCache.new())?[0].updated_ms
+        cache.windows = [CodexWindow { pid: 70, cwd: "/w/demo", started_ms: now - 1000 }]
+        out.clear()
+        codex_collect(home, now, [], [owner.clone()], mut cache, mut out)
+        assert out.len() == 1 && out[0].status == .Done && out[0].pid == 70
+        // The window closed, and later another one opened. The end of the turn is still seen.
+        cache.windows = []
+        out.clear()
+        codex_collect(home, 1767312005000 + DONE_HOLD_MS - 1, [], [owner.clone()], mut cache, mut out)
+        assert out.len() == 1 && out[0].status == .Done
+        out.clear()
+        codex_collect(home, now, [], [owner.clone()], mut cache, mut out)
+        assert out.is_empty()
+        cache.windows = [CodexWindow { pid: 71, cwd: "/w/demo", started_ms: now + 1000 }]
+        codex_collect(home, now, [], [owner.clone()], mut cache, mut out)
+        assert out.is_empty()
+    }
 }

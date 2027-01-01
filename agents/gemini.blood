@@ -23,6 +23,8 @@ pub struct GeminiTrack {
     path: str
     cwd: str
     modified_ms: u64 = 0
+    /// Last write by the CLI that has this session open.
+    live_ms: u64 = 0
     seen: bool = false
     tail: notch.LineTail = notch.LineTail {}
     id: str = ""
@@ -32,11 +34,23 @@ pub struct GeminiTrack {
     tool: str = ""
     status: notch.Status = .Idle
     since: u64 = 0
+    /// Time of the last message or tool result, `0` when unknown.
+    at: u64 = 0
+    /// The newest record came from another CLI, see `gemini_record`.
+    foreign: bool = false
 }
 
 /// Appends one session per running Gemini CLI to `out`, taking the most recently written files.
-pub fn gemini_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.GeminiCache, mut out: Vec<notch.Session>) needs { std.sys.Fs } {
+pub fn gemini_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.GeminiCache, mut out: Vec<notch.Session>) needs { std.sys.Fs, notch.PeekSys } {
     let pids = gemini_pids(procs)
+    let opened = std.u64.MAX
+    for p in pids { opened = std.num.min(opened, notch.PeekSys.started(p)) }
+    gemini_collect(home, now_ms, pids, opened, mut cache, mut out)
+}
+
+/// `opened` is when the oldest of `pids` started. The CLI writes to its file on starting and on resuming, so a file
+/// without a write since then belonged to an earlier process.
+priv fn gemini_collect(home: str, now_ms: u64, pids: [u32], opened: u64, mut cache: notch.GeminiCache, mut out: Vec<notch.Session>) needs { std.sys.Fs } {
     if pids.is_empty() {
         cache.tracks.clear()
         return
@@ -44,15 +58,20 @@ pub fn gemini_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch
     for t in mut cache.tracks { t.seen = false }
     gemini_files(home, now_ms, mut cache)
     cache.tracks.retain { t => t.seen }
-    cache.tracks.sort_by { a, b => b.modified_ms.cmp(a.modified_ms) }
+    for t in mut cache.tracks { gemini_follow(mut t) }
+    cache.tracks.sort_by { a, b => b.live_ms.cmp(a.live_ms) }
     let shown: u64 = 0
     // Files do not name their process, so a pid is known only when there is one candidate.
     let pid = if pids.len() == 1 { pids[0] } else { 0 }
     for t in mut cache.tracks {
         if shown == pids.len() { break }
-        gemini_follow(mut t)
-        if t.subagent { continue }
-        out.push(gemini_session(now_ms, pid, mut t))
+        if t.subagent || t.live_ms + 1000 < opened { continue }
+        let s = gemini_session(now_ms, pid, mut t)
+        // Resuming a `.json` session copies it to a `.jsonl` file with the same id.
+        let twice = false
+        for o in out { if o.provider is .Gemini && o.id == s.id { twice = true } }
+        if twice { continue }
+        out.push(move s)
         shown += 1
     }
 }
@@ -104,8 +123,13 @@ priv fn gemini_cwd(dir: str, name: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn gemini_follow(mut t: notch.GeminiTrack) needs { std.sys.Fs } {
+    if t.tail.started && t.tail.modified_ms == t.modified_ms { return }
+    gemini_read(mut t)
+    t.live_ms = if t.foreign { std.num.max(t.live_ms, t.at) } else { t.modified_ms }
+}
+
+priv fn gemini_read(mut t: notch.GeminiTrack) needs { std.sys.Fs } {
     if t.path.ends_with(".json") {
-        if t.tail.started && t.tail.modified_ms == t.modified_ms { return }
         t.tail.started = true
         t.tail.modified_ms = t.modified_ms
         let bytes = std.sys.Fs.read_regular_bounded(t.path, GEMINI_LEGACY_BYTES) catch { std.sys.IoError { .. } => return }
@@ -113,7 +137,10 @@ priv fn gemini_follow(mut t: notch.GeminiTrack) needs { std.sys.Fs } {
         return
     }
     let got = notch.linetail_read(t.path, mut t.tail) catch { std.sys.IoError { .. } => return }
-    if got.reset { t.phase = .Empty }
+    if got.reset {
+        t.phase = .Empty
+        t.at = 0
+    }
     let bytes = got.bytes.view_of()
     let from: u64 = 0
     for i in 0..bytes.len() {
@@ -126,7 +153,14 @@ priv fn gemini_follow(mut t: notch.GeminiTrack) needs { std.sys.Fs } {
 /// One line of a `.jsonl` file, or a whole `.json` file.
 priv fn gemini_record(bytes: [u8], mut t: notch.GeminiTrack) fails { std.json.Bad } {
     let c = std.json.Cursor.new(bytes)
-    if c.opt_field("$$set")? is .Some(set) { return gemini_meta(set, mut t)? }
+    t.foreign = false
+    if c.opt_field("$$set")? is .Some(set) {
+        // A starting CLI adds these to the session before it, which is no sign that somebody has that one open.
+        t.foreign = set.opt_field("summary")?.is_some() || set.opt_field("memoryScratchpad")?.is_some()
+        // Resuming writes the id again. The new process runs nothing yet, so an open turn was cut off.
+        if set.opt_field("sessionId")?.is_some() && !(t.phase is .Empty | .Failed) { t.phase = .Finished }
+        return gemini_meta(set, mut t)?
+    }
     if c.opt_field("$$rewindTo")?.is_some() {
         t.phase = .Finished
         return
@@ -140,6 +174,7 @@ priv fn gemini_meta(record: std.json.Cursor, mut t: notch.GeminiTrack) fails { s
     while c.next_field()? is .Some(f) {
         match f.key_str()? {
             "sessionId" => { t.id = f.value.as_str()? }
+            "startTime" => { t.at = std.num.max(t.at, agentlog_time(record, "startTime")) }
             "summary" => { t.title = f.value.as_str()? }
             "kind" => { t.subagent = f.value.as_str()? == "subagent" }
             "messages" => {
@@ -152,7 +187,9 @@ priv fn gemini_meta(record: std.json.Cursor, mut t: notch.GeminiTrack) fails { s
 }
 
 priv fn gemini_message(c: std.json.Cursor, mut t: notch.GeminiTrack) fails { std.json.Bad } {
-    match c.str_or("type", "")? {
+    let kind = c.str_or("type", "")?
+    if kind == "user" || kind == "error" || kind == "gemini" { t.at = std.num.max(t.at, agentlog_time(c, "timestamp")) }
+    match kind {
         "user" => { t.phase = .Thinking }
         "error" => { t.phase = .Failed }
         "gemini" => {
@@ -160,6 +197,7 @@ priv fn gemini_message(c: std.json.Cursor, mut t: notch.GeminiTrack) fails { std
             let .Some(calls) = c.opt_field("toolCalls")? else { return }
             // Tool results go back to the model, unless the user cancelled them.
             while calls.next_elem()? is .Some(call) {
+                t.at = std.num.max(t.at, agentlog_time(call, "timestamp"))
                 match call.str_or("status", "")? {
                     "success" | "error" => { if t.phase == .Finished { t.phase = .Thinking } }
                     "cancelled" => {}
@@ -187,7 +225,7 @@ priv fn gemini_detail(call: std.json.Cursor) -> str fails { std.json.Bad } {
 }
 
 priv fn gemini_session(now_ms: u64, pid: u32, mut t: notch.GeminiTrack) -> notch.Session {
-    let quiet = t.modified_ms + GEMINI_QUIET_MS < now_ms
+    let quiet = t.live_ms + GEMINI_QUIET_MS < now_ms
     let status: notch.Status = match t.phase {
         .Empty => .Idle
         .Thinking => if quiet { .Done } else { .Working }
@@ -203,7 +241,9 @@ priv fn gemini_session(now_ms: u64, pid: u32, mut t: notch.GeminiTrack) -> notch
         .Approval => notch.activity_cut("Needs permission: ${t.tool}")
         _ => ""
     }
-    if t.since == 0 || status != t.status { t.since = t.modified_ms }
+    // Resuming a session writes to its file, so the write time says nothing about when a turn ended.
+    let resting = status is .Done | .Failed | .Idle
+    if t.since == 0 || status != t.status || (resting && t.at > 0) { t.since = if t.at > 0 { t.at } else { t.live_ms } }
     t.status = status
     let project = notch.project_name(t.cwd)
     notch.Session {
@@ -215,7 +255,7 @@ priv fn gemini_session(now_ms: u64, pid: u32, mut t: notch.GeminiTrack) -> notch
         status
         activity
         since_ms: t.since
-        updated_ms: t.modified_ms
+        updated_ms: t.live_ms
         pid
     }
 }

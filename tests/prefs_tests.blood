@@ -6,7 +6,7 @@ test "settings survive a save and a load" {
         defer std.r#test.TempDir.close_quiet(move t)
         let home = t.path().clone()
         assert load_settings(home) == Settings {}
-        let s = Settings { look: .Glass, codex: false }
+        let s = Settings { look: .Glass, codex: false, sounds: false }
         save_settings(home, s)?
         assert load_settings(home) == s
         save_settings(home, Settings {})?
@@ -24,6 +24,9 @@ test "odd settings files still load" {
         let path = settings_path(home)
         std.sys.write_text(path, "{\"look\":\"Glass\",\"later\":[1,{\"a\":2}]}")?
         assert load_settings(home) == Settings { look: .Glass }
+        // Saved before there were sounds.
+        std.sys.write_text(path, "{\"look\":\"Black\",\"claude\":true,\"codex\":false,\"opencode\":true,\"copilot\":true,\"gemini\":true}")?
+        assert load_settings(home) == Settings { codex: false, sounds: true }
         std.sys.write_text(path, "{\"look\":")?
         assert load_settings(home) == Settings {}
         std.sys.write_text(path, "")?

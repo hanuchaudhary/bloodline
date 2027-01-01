@@ -266,3 +266,347 @@ test "pressing one control does not light its neighbours" {
     assert !view_plate(0.0, .Circle).inherit_hover
     assert view_plate(0.0, .Circle, true).inherit_hover
 }
+
+test "only what finishes after the start is announced, and idle sessions never are" {
+    let a = vt_app([vt_session("old", .Done, 3000), vt_session("open", .Idle, 0)], false)
+    let bare = collapsed_size(vt_app([], false).ui).w
+    a.ui.started_ms = VT_NOW - 2000
+    assert ears(a.ui) is .None && collapsed_size(a.ui).w == bare && next_change_ms(a.ui) == 30000
+    a.ui.snap.sessions.push(vt_session("new", .Done, 1500))
+    assert ears(a.ui) == .Some(notch.Ears { provider: .Codex, status: .Done, count: 1, since_ms: VT_NOW - 1500 })
+    assert collapsed_size(a.ui).w == bare + 2.0 * VIEW_EAR
+    let live: [notch.Status; 3] = [.NeedsYou, .Failed, .Working]
+    for status in live {
+        a.ui.snap.sessions = [vt_session("old", status, 90000)]
+        assert ears(a.ui) is .Some(_)
+    }
+}
+
+test "a finish time far ahead or missing never opens the ears" {
+    let a = vt_app([vt_session("a", .Done, 0)], false)
+    for (since, shown) in [(0u64, false), (VT_NOW + 500, true), (VT_NOW + 7999, true), (VT_NOW + 8000, false), (VT_NOW + 3_600_000, false)] {
+        a.ui.snap.sessions[0].since_ms = since
+        assert ears(a.ui).is_some() == shown
+    }
+    assert next_change_ms(a.ui) == 30000
+}
+
+test "the closed notch sleeps through changes that its ears do not show" {
+    // Two sessions show a count, not a time.
+    assert next_change_ms(vt_app([vt_session("a", .Working, 4200), vt_session("b", .Working, 5300)], false).ui) == 30000
+    assert next_change_ms(vt_app([vt_session("a", .Done, 1000), vt_session("b", .Done, 6500)], false).ui) == 1500
+    // A more urgent session hides the finished one.
+    assert next_change_ms(vt_app([vt_session("a", .NeedsYou, 90000), vt_session("b", .Done, 7600)], false).ui) == 30000
+    // The time reads 0s until the clock has caught up.
+    let ahead = vt_app([vt_session("a", .Working, 0)], false)
+    ahead.ui.snap.sessions[0].since_ms = VT_NOW + 4000
+    assert next_change_ms(ahead.ui) == 5000
+}
+
+priv fn vt_snap(sessions: Vec<notch.Session>) -> notch.Snapshot { notch.Snapshot { sessions: sessions.clone() } }
+
+/// A closed notch that has seen `a` and `b` working and then `a` finish as `status`.
+priv fn vt_told(status: notch.Status) -> VtApp {
+    let a = vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 9000)], false)
+    assert a.ui.see(vt_snap([vt_session("a", status, 100), vt_session("b", .Working, 9000)])).finished
+    a
+}
+
+test "only a session seen at work and then finished is announced" {
+    let on = notch.Settings {}
+    let all: [notch.Status; 5] = [.NeedsYou, .Working, .Done, .Failed, .Idle]
+    for was in all {
+        for is in all {
+            let got = just_finished(vt_snap([vt_session("a", was, 9000)]), vt_snap([vt_session("a", is, 100)]), on)
+            let want = (was is .Working || was is .NeedsYou) && (is is .Done || is is .Failed)
+            assert got.len() == if want { 1 } else { 0 }
+        }
+    }
+    let busy = vt_snap([vt_session("a", .Working, 9000)])
+    let done = vt_snap([vt_session("a", .Done, 100)])
+    // The first snapshot, a session never seen, one that is gone, another provider's, and a provider switched off.
+    assert just_finished(notch.Snapshot {}, done, on).is_empty()
+    assert just_finished(busy, vt_snap([vt_session("new", .Done, 100)]), on).is_empty()
+    assert just_finished(busy, notch.Snapshot {}, on).is_empty()
+    let other = vt_session("a", .Done, 100)
+    other.provider = .Claude
+    assert just_finished(busy, vt_snap([other]), on).is_empty()
+    assert just_finished(busy, done, notch.Settings { codex: false }).is_empty()
+}
+
+test "the banner is for the closed notch, and ends when its session goes on" {
+    let a = vt_app([vt_session("a", .Working, 9000)], true)
+    assert a.ui.see(vt_snap([vt_session("a", .Done, 100)])).finished && !a.ui.banner_on
+    // Closing the list does not bring up old news.
+    a.ui.expanded = false
+    assert !a.ui.see(vt_snap([vt_session("a", .Done, 100)])).finished && !a.ui.banner_on
+
+    let b = vt_told(.Done)
+    assert b.ui.banner_on && b.ui.banner.len() == 1
+    // The same news again does not restart the time, and a session that closes stays announced.
+    assert !b.ui.see(vt_snap([vt_session("a", .Done, 100), vt_session("b", .Working, 9000)])).finished && b.ui.banner_on
+    assert !b.ui.see(vt_snap([vt_session("b", .Working, 9000)])).finished && b.ui.banner_on
+    assert !b.ui.see(vt_snap([vt_session("a", .Working, 0), vt_session("b", .Working, 9000)])).finished && !b.ui.banner_on
+}
+
+test "sessions that finish together share the banner, failed ones first and then the newest" {
+    let a = vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 9000), vt_session("c", .NeedsYou, 9000)], false)
+    assert a.ui.see(vt_snap([vt_session("a", .Done, 900), vt_session("b", .Done, 500), vt_session("c", .NeedsYou, 9000)])).finished
+    assert [x.id.clone() for x in a.ui.banner] == ["b", "a"]
+    assert a.ui.see(vt_snap([vt_session("a", .Done, 900), vt_session("b", .Done, 500), vt_session("c", .Failed, 100)])).finished
+    assert [x.id.clone() for x in a.ui.banner] == ["c", "b", "a"]
+    // One that goes on leaves the others.
+    assert !a.ui.see(vt_snap([vt_session("a", .Done, 900), vt_session("b", .Done, 500), vt_session("c", .Working, 0)])).finished
+    assert a.ui.banner_on && [x.id.clone() for x in a.ui.banner] == ["b", "a"]
+}
+
+test "the banner grows the shape within its window, comes to rest, and leaves the ears alone" {
+    for notched in [true, false] {
+        for pref in [ui.MotionPref.Full, .Reduced] {
+            let a = vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 9000)], false)
+            a.ui.has_notch = notched
+            let rest = collapsed_size(a.ui)
+            let _ = a.ui.see(vt_snap([vt_session("a", .Done, 100), vt_session("b", .Working, 9000)])).finished
+            a.ui.banner_on = false
+            let told = notch.UiState { banner_on: true, ..a.ui.clone() }
+            let size = collapsed_size(told)
+            assert size == ui.Size { w: 324.0, h: rest.h + 40.0 }
+            assert size.w < expanded_size(told).w && size.h < expanded_size(told).h
+            assert ring_spots(told) == ring_spots(a.ui) && next_change_ms(told) == next_change_ms(a.ui)
+            let w = ui.Scene.open<notch.Msg>(512, size.w, size.h)
+            w.prefer(pref)
+            let sh = ui.FakeShell {}
+            vt_run(mut w, mut a, mut sh, 1000, 1000)
+            let glyph = vt_body().child("inside").child("mid_ears").child("ears").child("left").child("glyph")
+            let .Some(ear) = w.rect_of(glyph) else { assert false; return }
+            let .Some(shut) = w.rect_of(vt_body()) else { assert false; return }
+            a.ui.banner_on = true
+            w.invalidate()
+            for i in 0..60u64 {
+                vt_run(mut w, mut a, mut sh, 2010 + i * 10, 0)
+                let .Some(r) = w.rect_of(vt_body()) else { assert false; return }
+                // Also while it bounces, with room for the flares beside it.
+                assert r.x >= 6.0 && r.x + r.w <= size.w - 6.0 && r.y + r.h <= size.h
+            }
+            vt_run(mut w, mut a, mut sh, 2700, 1500)
+            assert !w.wants_frame()
+            let .Some(r) = w.rect_of(vt_body()) else { assert false; return }
+            assert r.w == 300.0 && r.y + r.h == size.h - 2.0
+            assert w.rect_of(glyph) == .Some(ear)
+            a.ui.banner_on = false
+            w.invalidate()
+            // The window shrinks 650 ms later.
+            vt_run(mut w, mut a, mut sh, 5000, 640)
+            let .Some(r) = w.rect_of(vt_body()) else { assert false; return }
+            assert (r.h - shut.h).abs() < 0.5 && (r.w - shut.w).abs() < 0.5
+            vt_run(mut w, mut a, mut sh, 5700, 1500)
+            assert !w.wants_frame() && w.rect_of(vt_body()) == .Some(shut)
+            assert w.rect_of(vt_body().child("inside").child("mid_banner")) is .None
+        }
+    }
+}
+
+test "clicking the banner opens its session, and the ears above it still open the list" {
+    for notched in [true, false] {
+        let a = vt_told(.Failed)
+        a.ui.has_notch = notched
+        let size = collapsed_size(a.ui)
+        let w = ui.Scene.open<notch.Msg>(512, size.w, size.h)
+        let sh = ui.FakeShell {}
+        vt_run(mut w, mut a, mut sh, 1000, 1000)
+        let .Some(r) = w.rect_of(vt_body().child("inside").child("mid_banner").child("banner").child("row")) else { assert false; return }
+        assert r.h == 40.0 && r.w == 300.0
+        for (x, y) in [(r.x + 4.0, r.y + 2.0), (r.x + r.w - 4.0, r.y + r.h - 12.0)] {
+            a.log.clear()
+            w.input_with(mut a, .Down { x, y }, vt_draw, vt_on)
+            w.input_with(mut a, .Up { x, y }, vt_draw, vt_on)
+            let hits: u64 = 0
+            for m in a.log {
+                assert !(m is .Expand)
+                if m is .Open(p, id, pid) { if p is .Codex && id == "a" && pid == 7 { hits += 1 } }
+            }
+            assert hits == 1
+        }
+        w.input_with(mut a, .Down { x: r.x + r.w * 0.5, y: r.y - 6.0 }, vt_draw, vt_on)
+        w.input_with(mut a, .Up { x: r.x + r.w * 0.5, y: r.y - 6.0 }, vt_draw, vt_on)
+        assert a.ui.expanded
+    }
+}
+
+test "a list opened from the banner grows from its size, and closes to the bare notch" {
+    for notched in [true, false] {
+        let a = vt_told(.Done)
+        a.ui.has_notch = notched
+        let w = vt_scene(a)
+        let sh = ui.FakeShell {}
+        vt_run(mut w, mut a, mut sh, 1000, 1000)
+        a.ui.expanded = true
+        w.invalidate()
+        let was: f32 = 299.5
+        for i in 0..20u64 {
+            vt_run(mut w, mut a, mut sh, 2010 + i * 10, 0)
+            let .Some(r) = w.rect_of(vt_body()) else { assert false; return }
+            assert r.w >= was
+            was = r.w
+        }
+        vt_run(mut w, mut a, mut sh, 2300, 2000)
+        assert !w.wants_frame()
+        assert w.rect_of(vt_body().child("inside").child("mid_banner")) is .None
+        a.ui.expanded = false
+        a.ui.banner_on = false
+        w.invalidate()
+        vt_run(mut w, mut a, mut sh, 5000, 2000)
+        let .Some(r) = w.rect_of(vt_body()) else { assert false; return }
+        assert r.w == collapsed_size(a.ui).w - 24.0 && !w.wants_frame()
+    }
+}
+
+priv fn vt_named(a: VtApp) -> Vec<str> { [x.id.clone() for x in a.ui.banner] }
+
+test "only a session that did not need the user before is announced as needing" {
+    let on = notch.Settings {}
+    let all: [notch.Status; 5] = [.NeedsYou, .Working, .Done, .Failed, .Idle]
+    for was in all {
+        for is in all {
+            let got = just_needing(vt_snap([vt_session("a", was, 9000)]), vt_snap([vt_session("a", is, 100)]), on)
+            let want = is is .NeedsYou && !(was is .NeedsYou)
+            assert got.len() == if want { 1 } else { 0 }
+        }
+    }
+    let asks = vt_snap([vt_session("a", .NeedsYou, 100)])
+    // One seen for the first time counts, also beside another provider's session of the same id.
+    assert just_needing(notch.Snapshot {}, asks, on).len() == 1
+    let other = vt_session("a", .NeedsYou, 100)
+    other.provider = .Claude
+    assert just_needing(vt_snap([other]), asks, on).len() == 1
+    assert just_needing(notch.Snapshot {}, asks, notch.Settings { codex: false }).is_empty()
+}
+
+test "a session that needs the user leads the banner until it is answered or gone" {
+    let busy = vt_snap([vt_session("a", .Working, 9000), vt_session("b", .Working, 9000), vt_session("c", .Working, 9000)])
+    let news = vt_snap([vt_session("a", .Done, 10), vt_session("b", .Failed, 20), vt_session("c", .NeedsYou, 900)])
+    for gone in [false, true] {
+        let a = vt_app([], false)
+        assert a.ui.see(busy.clone()) == notch.News { finished: false, needs: false }
+        assert a.ui.see(news.clone()) == notch.News { finished: true, needs: true }
+        for _ in 0..3u64 {
+            assert a.ui.banner_on && vt_named(a) == ["c", "b", "a"]
+            assert a.ui.see(news.clone()) == notch.News { finished: false, needs: false }
+        }
+        let next: Vec<notch.Session> = [vt_session("a", .Done, 10), vt_session("b", .Failed, 20)]
+        if !gone { next.push(vt_session("c", .Working, 0)) }
+        assert !a.ui.see(vt_snap(next)).needs
+        assert a.ui.banner_on && vt_named(a) == ["b", "a"]
+    }
+}
+
+test "a session that needed the user and then finished has one row" {
+    let a = vt_app([], false)
+    assert a.ui.see(vt_snap([vt_session("a", .NeedsYou, 900)])).needs
+    assert a.ui.see(vt_snap([vt_session("a", .Done, 10)])) == notch.News { finished: true, needs: false }
+    assert a.ui.banner_on && a.ui.banner.len() == 1 && a.ui.banner[0].status is .Done
+}
+
+test "the banner thins out to the sessions that still need the user" {
+    let a = vt_app([vt_session("a", .Working, 9000)], false)
+    let now = vt_snap([vt_session("a", .Done, 10), vt_session("b", .NeedsYou, 10), vt_session("c", .NeedsYou, 20)])
+    let _ = a.ui.see(now.clone())
+    a.ui.keep_needing("")
+    assert a.ui.banner_on && vt_named(a) == ["b", "c"]
+    a.ui.keep_needing("b")
+    assert a.ui.banner_on && vt_named(a) == ["c"]
+    a.ui.keep_needing("c")
+    // The row stays to fade out with, and the same snapshot does not bring it back.
+    assert !a.ui.banner_on && vt_named(a) == ["c"]
+    assert !a.ui.see(now.clone()).needs && !a.ui.banner_on
+
+    let b = vt_told(.Done)
+    b.ui.keep_needing("")
+    assert !b.ui.banner_on && vt_named(b) == ["a"]
+}
+
+test "an open list reports a session that needs the user without a banner, unless it opened for earbuds" {
+    for brief in [false, true] {
+        let a = vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 9000)], true)
+        a.ui.buds_brief = brief
+        let now = vt_snap([vt_session("a", .NeedsYou, 10), vt_session("b", .Done, 10)])
+        assert a.ui.see(now.clone()) == notch.News { finished: true, needs: true }
+        assert a.ui.banner_on == brief && a.ui.banner.len() == if brief { 2 } else { 0 }
+        assert a.ui.see(now.clone()) == notch.News { finished: false, needs: false }
+    }
+}
+
+test "a long question stays inside the banner, which rests and opens its session" {
+    for notched in [true, false] {
+        let x = vt_session("a", .NeedsYou, 100)
+        x.activity = "Allow running a very long command with many arguments ".repeat(8)
+        let a = vt_app([], false)
+        a.ui.has_notch = notched
+        assert a.ui.see(vt_snap([x, vt_session("b", .NeedsYou, 200)])).needs
+        let size = collapsed_size(a.ui)
+        let w = ui.Scene.open<notch.Msg>(512, size.w, size.h)
+        let sh = ui.FakeShell {}
+        vt_run(mut w, mut a, mut sh, 1000, 5000)
+        assert !w.wants_frame()
+        let .Some(body) = w.rect_of(vt_body()) else { assert false; return }
+        let row = vt_body().child("inside").child("mid_banner").child("banner").child("row")
+        let .Some(r) = w.rect_of(row) else { assert false; return }
+        let .Some(more) = w.rect_of(row.child("more")) else { assert false; return }
+        for id in [row, row.child("text").child("title"), row.child("text").child("asks"), row.child("more")] {
+            let .Some(p) = w.rect_of(id) else { assert false; return }
+            assert p.w > 0.0 && p.x >= body.x && p.x + p.w <= body.x + body.w
+            assert p.y >= r.y && p.y + p.h <= body.y + body.h
+        }
+        let .Some(line) = w.rect_of(row.child("text").child("asks")) else { assert false; return }
+        assert line.x + line.w <= more.x
+        a.log.clear()
+        w.input_with(mut a, .Down { x: r.x + r.w * 0.5, y: r.y + 20.0 }, vt_draw, vt_on)
+        w.input_with(mut a, .Up { x: r.x + r.w * 0.5, y: r.y + 20.0 }, vt_draw, vt_on)
+        let hits: u64 = 0
+        for m in a.log {
+            assert !(m is .Expand)
+            if m is .Open(p, id, pid) { if p is .Codex && id == "a" && pid == 7 { hits += 1 } }
+        }
+        assert hits == 1
+    }
+}
+
+test "the sound and login tiles send their messages" {
+    let a = vt_app([], true)
+    a.ui.settings_open = true
+    let w = vt_scene(a)
+    let sh = ui.FakeShell {}
+    vt_run(mut w, mut a, mut sh, 1000, 1000)
+    let more = vt_panel().child("options").child("more")
+    a.log.clear()
+    w.input_with(mut a, .Activate { id: more.child("Sounds") }, vt_draw, vt_on)
+    assert a.log.len() == 1 && a.log[0] is .ToggleSounds
+    w.input_with(mut a, .Activate { id: more.child("Open at login") }, vt_draw, vt_on)
+    assert a.log.len() == 2 && a.log[1] is .ToggleLogin
+}
+
+test "a session that starts to wait behind another page still reaches the banner" {
+    let a = vt_app([vt_session("a", .Working, 9000)], true)
+    a.ui.settings_open = true
+    assert !a.ui.lists()
+    assert a.ui.see(vt_snap([vt_session("a", .NeedsYou, 100)])).needs && a.ui.banner_on
+    a.ui.keep_needing("")
+    assert a.ui.banner_on
+    // Its provider is switched off on that very page.
+    a.ui.settings.codex = false
+    a.ui.keep_needing("")
+    assert !a.ui.banner_on
+}
+
+test "a session that the user looks at is no news, and others still are" {
+    let a = vt_app([vt_session("a", .Working, 9000), vt_session("b", .Working, 9000)], false)
+    let news = a.ui.see(vt_snap([vt_session("a", .Done, 100), vt_session("b", .Working, 9000)]), ["a"])
+    assert news == notch.News { finished: false, needs: false } && !a.ui.banner_on
+    assert a.ui.see(vt_snap([vt_session("a", .NeedsYou, 50), vt_session("b", .NeedsYou, 50)]), ["a"]).needs
+    assert [x.id.clone() for x in a.ui.banner] == ["b"]
+    assert next_change_ms(a.ui) <= 1000
+    // Turning to it takes it off, and the same snapshot does not bring it back.
+    a.ui.looked(["b"])
+    assert !a.ui.banner_on
+    assert !a.ui.see(vt_snap([vt_session("a", .NeedsYou, 50), vt_session("b", .NeedsYou, 50)])).needs && !a.ui.banner_on
+}

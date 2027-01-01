@@ -69,6 +69,7 @@ priv fn view_panel(s: notch.UiState, mut v: ui.View<notch.Msg>, open: f32, swell
 pub fn draw_notch(s: notch.UiState, mut v: ui.View<notch.Msg>) {
     let open = v.spring("open", if s.expanded { 1.0 } else { 0.0 }, VIEW_MORPH)
     let wide = v.spring("ears", if view_has_ears(s) { 1.0 } else { 0.0 }, VIEW_MORPH)
+    let told = v.spring("banner", if s.banner_on { 1.0 } else { 0.0 }, VIEW_MORPH)
     let tall = v.spring("tall", view_open_h(s), motion.REFLOW)
     let needing = view_needing(s).to_f32()
     let pulse = v.spring("pulse", needing, VIEW_PULSE)
@@ -76,14 +77,14 @@ pub fn draw_notch(s: notch.UiState, mut v: ui.View<notch.Msg>) {
 
     let glass = s.settings.look is .Glass
     let part = ui.clamp01(open)
-    let w = view_lerp(view_rest_w(s, wide), VIEW_W, open)
+    let w = view_lerp(view_lerp(view_rest_w(s, wide), view_banner_w(s), told), VIEW_W, open)
     let rest_h = if s.has_notch { s.notch_h } else { VIEW_PILL_H }
-    let h = std.num.max<f32>(rest_h, view_lerp(rest_h, tall, open))
+    let h = std.num.max<f32>(rest_h, view_lerp(rest_h + VIEW_BANNER_H * told, tall, open))
     let rest_r = if s.has_notch { 10.0 } else { VIEW_PILL_H * 0.5 }
-    let r = view_lerp(rest_r, VIEW_CURVE, part)
+    let r = view_lerp(view_lerp(rest_r, 20.0, ui.clamp01(told)), VIEW_CURVE, part)
     // Blood clips to circular corners, which at this radius lie on the smooth ones.
-    let clip_r = view_lerp(rest_r, VIEW_RADIUS, part)
-    let flare = if s.has_notch { view_lerp(6.0 * ui.clamp01(wide), VIEW_FLARE, part) } else { 0.0 }
+    let clip_r = view_lerp(view_lerp(rest_r, 16.0, ui.clamp01(told)), VIEW_RADIUS, part)
+    let flare = if s.has_notch { view_lerp(6.0 * ui.clamp01(std.num.max<f32>(wide, told)), VIEW_FLARE, part) } else { 0.0 }
     let r_top = if s.has_notch { 0.0 } else { r }
     let clip_top = if s.has_notch { 0.0 } else { clip_r }
 
@@ -110,6 +111,11 @@ pub fn draw_notch(s: notch.UiState, mut v: ui.View<notch.Msg>) {
                     if glass && part > 0.0 { view_shade(mut v, view_band(s), h) }
                     v.row("mid_ears", ui.Box { h: .Fixed(rest_h), justify: .Center }) { mut v =>
                         view_ears(s, mut v, ui.clamp01(wide) * (1.0 - view_ramp(0.0, 0.35, part)), swell)
+                    }
+                    // Shows only while the shape is wide enough for it.
+                    let seen = view_ramp(0.82, 0.98, told) * (1.0 - view_ramp(0.0, 0.35, part))
+                    if s.banner_on && !s.expanded || seen > 0.0 {
+                        v.row("mid_banner", ui.Box { h: .Fixed(rest_h + VIEW_BANNER_H), justify: .Center }) { mut v => view_banner(s, mut v, rest_h, seen) }
                     }
                     if s.expanded || open > 0.7 {
                         v.row("mid_panel", ui.Box { h: .Fill, justify: .Center }) { mut v => view_panel(s, mut v, open, swell) }

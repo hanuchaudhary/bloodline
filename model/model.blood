@@ -41,12 +41,20 @@ pub struct Session {
     pub updated_ms: u64
     /// Process that owns the session, `0` when unknown.
     pub pid: u32
+    /// Opens this session in the app that hosts it; empty when it lives in a terminal.
+    pub link: str = ""
 }
 
 /// Everything the scanner knows at one moment, most urgent session first.
 @derive(Eq, Show, std.Json)
 pub struct Snapshot {
     pub sessions: Vec<notch.Session> = []
+}
+
+/// The link of a session, or nothing when it has none or is gone.
+pub fn session_link(snap: notch.Snapshot, provider: notch.Provider, id: str) -> str {
+    for s in snap.sessions { if s.provider == provider && s.id == id { return s.link.clone() } }
+    ""
 }
 
 /// One row of the process table.

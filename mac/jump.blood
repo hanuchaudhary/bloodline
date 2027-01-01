@@ -127,6 +127,9 @@ priv fn jump_bundle(command: str) -> str {
     if at == 0 { "" } else { command[0..at + 4] }
 }
 
+/// Whether a bundle is Claude's command-line tool, which has no window. The desktop app is `Claude.app`.
+priv fn jump_is_tool(bundle: str) -> bool { bundle.ends_with("/claude.app") }
+
 priv fn jump_is_tmux(command: str) -> bool {
     let name = project_name(command)
     name == "tmux" || name.starts_with("tmux:")
@@ -150,8 +153,9 @@ priv fn jump_walk(pid: u32, procs: [notch.Proc]) -> (Option<notch.JumpTarget>, s
         if tty.is_empty() { tty = here.clone() }
         if !here.is_empty() { shown = here }
         let bundle = jump_bundle(p.command)
-        // An agent binary can itself sit in a bundle outside /Applications that has no window.
-        if !bundle.is_empty() && (step > 0 || bundle.contains("/Applications/")) { app = bundle.clone() }
+        // An agent binary can itself sit in a bundle outside /Applications that has no window, and so can the
+        // background host above it.
+        if !bundle.is_empty() && !jump_is_tool(bundle) && (step > 0 || bundle.contains("/Applications/")) { app = bundle.clone() }
         if jump_is_tmux(p.command) && p.ppid <= 1 { tmux = true }
         next = p.ppid
     }
@@ -212,6 +216,20 @@ pub fn jump_to(pid: u32, procs: [notch.Proc]) needs { std.sys.Process, std.sys.S
     let plan = jump_plan(pid, procs)
     if plan.targets.is_empty() { return }
     try { jump_run(jump_command(plan))? } catch {
+        std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("bloodline: cannot run $path")
+    }
+}
+
+// In the background, like the jump script, because `open` can take a while.
+priv fn jump_link_command(link: str) -> std.sys.Command {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "/usr/bin/open \"$$1\" >/dev/null 2>&1 &", "notch-link", link.clone()] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+/// Opens a session's link in the app that hosts it.
+pub fn jump_link(link: str) needs { std.sys.Process, std.sys.Stdio } {
+    try { jump_run(jump_link_command(link))? } catch {
         std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("bloodline: cannot run $path")
     }
 }

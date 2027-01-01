@@ -14,6 +14,8 @@ struct App {
     /// Current window size. Grows at once, shrinks after the animation.
     size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     settle_ns: Option<u64> = .None
+    /// When finished sessions leave the banner.
+    banner_ns: Option<u64> = .None
     hover: bool = false
     hover_ns: Option<u64> = .None
     /// The panel closed under the pointer, and stays closed until the pointer has left.
@@ -46,11 +48,49 @@ fn fit(mut a: App, now: u64) {
     }
 }
 
+/// Takes in what the scanner saw, shows or ends the banner by it, and plays its sound.
+fn follow_agents(mut a: App, home: str, move snap: notch.Snapshot, now: u64) needs { notch.MacSys, notch.PeekSys, std.sys.Fs } {
+    let was = a.ui.banner_on
+    let fresh = just_finished(a.ui.snap, snap, a.ui.settings)
+    for x in just_needing(a.ui.snap, snap, a.ui.settings) { fresh.push(x.clone()) }
+    let looked: Vec<str> = if fresh.is_empty() { [] } else { looked_at(home, front_app(), fresh, list_procs()) }
+    let news = a.ui.see(move snap, looked)
+    if news.finished && a.ui.banner_on { a.banner_ns = .Some(now + BANNER_HOLD_MS * MS) }
+    if was && !a.ui.banner_on { end_banner(mut a) }
+    if a.ui.settings.sounds && (news.needs || news.finished) { play_sound(news.needs) }
+}
+
+/// Ends the banner for sessions that the user has turned to.
+fn look_away(mut a: App, home: str) needs { notch.MacSys, notch.PeekSys, std.sys.Fs } {
+    if !a.ui.banner_on || a.ui.expanded { return }
+    a.ui.looked(looked_at(home, front_app(), a.ui.banner, list_procs()))
+    if !a.ui.banner_on { end_banner(mut a) }
+}
+
+/// Takes finished sessions and `id` off the banner, which ends unless another one needs the user.
+fn thin_banner(mut a: App, id: str) {
+    if !a.ui.banner_on { return }
+    a.ui.keep_needing(id)
+    a.banner_ns = .None
+    if !a.ui.banner_on { end_banner(mut a) }
+}
+
+fn end_banner(mut a: App) {
+    // The window waits for this closing animation, not for an earlier one.
+    a.settle_ns = .None
+    a.ui.banner_on = false
+    a.banner_ns = .None
+}
+
 fn expand(mut a: App, on: bool, now: u64) {
     if a.ui.expanded == on { return }
+    let listed = a.ui.lists()
     a.ui.expanded = on
     a.settle_ns = .None
+    a.banner_ns = .None
     if !on {
+        // Other pages do not show what needs the user, so it comes back after them.
+        if listed { a.ui.banner_on = false } else { a.ui.keep_needing("") }
         a.ui.settings_open = false
         a.ui.buds_open = false
         a.ui.buds_brief = false
@@ -95,6 +135,7 @@ fn follow_buds(mut a: App, quiet: bool, now: u64) needs { notch.BudsSys, notch.M
     let is = buds_connected(a.ui.buds)
     if was || !is || quiet { return }
     let pointed = a.ui.expanded && pointer_inside(a)
+    if a.ui.lists() { end_banner(mut a) }
     expand(mut a, true, now)
     a.ui.settings_open = false
     a.ui.buds_open = true
@@ -122,6 +163,7 @@ fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, notch.Msg>) {
     let wait = if a.ui.expanded { 1000 } else { next_change_ms(a.ui) }
     sh.at("tick", a.drawn_ns + wait * MS, .Tick)
     if a.hover_ns is .Some(at) { sh.at("hover", at, .HoverDue) }
+    if a.banner_ns is .Some(at) { sh.at("banner", at, .BannerDue) }
     if a.settle_ns is .Some(at) { sh.at("settle", at, .Settle) }
 }
 
@@ -133,7 +175,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
             let caches = notch.ScanCaches {}
             let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
             for s in scan_once(home, now, mut caches).sessions {
-                std.sys.Stdio.eprintln("${s.provider} ${s.status} pid ${s.pid} title ${s.title.len()} activity ${s.activity.len()} jump ${jump_plan(s.pid, list_procs()).targets}")
+                std.sys.Stdio.eprintln("${s.provider} ${s.status} pid ${s.pid} title ${s.title.len()} link ${s.link} activity ${s.activity.len()} jump ${jump_plan(s.pid, list_procs()).targets}")
             }
             return 0
         }
@@ -149,6 +191,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
         }
         look_at_mac(mut a)
         a.ui.now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+        a.ui.started_ms = a.ui.now_ms
         a.buds_fd = watch_buds()
         follow_buds(mut a, true, ui.WindowHost.now_ns())
         fit(mut a, ui.WindowHost.now_ns())
@@ -162,11 +205,14 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
             a.drawn_ns = now
             let was_open = a.ui.expanded
             a.ui.now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+            // A clock set back must not make everything that finishes from now on look old.
+            a.ui.started_ms = std.num.min<u64>(a.ui.started_ms, a.ui.now_ms)
             match move m {
-                .Fed => if feed.take() is .Some(s) { a.ui.snap = s.clone() }
-                .Snap(s) => a.ui.snap = move s
+                .Fed => if feed.take() is .Some(s) { follow_agents(mut a, home, s.clone(), now) }
+                .Snap(s) => follow_agents(mut a, home, move s, now)
                 .Tick => {
                     look_at_mac(mut a)
+                    look_away(mut a, home)
                     // In case a leave event never came.
                     if a.hover && !pointer_inside(a) {
                         a.hover = false
@@ -188,13 +234,14 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                         }
                     }
                     // On every move, not only on entering, so that a missed event cannot keep the notch shut.
-                    if on && !a.ui.expanded && !a.dismissed && a.hover_ns.is_none() { a.hover_ns = .Some(now + OPEN_AFTER) }
+                    // The banner stays put under the pointer, so that a click opens the session it names.
+                    if on && !a.ui.expanded && !a.ui.banner_on && !a.dismissed && a.hover_ns.is_none() { a.hover_ns = .Some(now + OPEN_AFTER) }
                 }
                 .HoverDue => {
                     a.hover_ns = .None
                     // A shorter page leaves the pointer beside the shape but over the window: keep it open there.
                     if beside_shape(a) { a.hover_ns = .Some(now + CLOSE_AFTER) }
-                    else { expand(mut a, a.hover, now) }
+                    else if a.ui.expanded || !a.ui.banner_on { expand(mut a, a.hover, now) }
                 }
                 .Settle => if beside_shape(a) { a.settle_ns = .Some(now + SETTLE_AFTER) } else {
                     a.settle_ns = .None
@@ -202,12 +249,29 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                 }
                 .Expand => expand(mut a, true, now)
                 .Collapse => expand(mut a, false, now)
-                .Open(_, _, pid) => {
-                    a.dismissed = true
-                    expand(mut a, false, now)
-                    jump_to(pid, list_procs())
+                .Open(provider, id, pid) => {
+                    // The banner can be clicked with a hover pending, or without the pointer ever having moved.
+                    a.hover = pointer_inside(a)
+                    a.hover_ns = .None
+                    a.dismissed = a.hover
+                    if a.ui.expanded { expand(mut a, false, now) } else { thin_banner(mut a, id) }
+                    let link = session_link(a.ui.snap, provider, id)
+                    if link.is_empty() { jump_to(pid, list_procs()) } else { jump_link(link) }
                 }
-                .ShowSettings(on) => a.ui.settings_open = on
+                .ShowSettings(on) => {
+                    if a.ui.lists() { end_banner(mut a) }
+                    a.ui.settings_open = on
+                    if on { a.ui.login = login_state() }
+                }
+                .ToggleSounds => {
+                    a.ui.settings.sounds = !a.ui.settings.sounds
+                    if a.ui.settings.sounds { play_sound(false) }
+                    keep(home, a.ui.settings)
+                }
+                .ToggleLogin => {
+                    set_login(!(a.ui.login is .On))
+                    a.ui.login = login_state()
+                }
                 .SetLook(l) => {
                     a.ui.settings.look = l
                     keep(home, a.ui.settings)
@@ -222,6 +286,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                     }
                     keep(home, a.ui.settings)
                 }
+                .BannerDue => thin_banner(mut a, "")
                 .BudsFed => follow_buds(mut a, false, now)
                 .BudsDue => run_buds(a.buds.tick(mut a.ui.buds, now))
                 .HoldDue => {
@@ -233,6 +298,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
                     }
                 }
                 .ShowBuds(on) => {
+                    if a.ui.lists() { end_banner(mut a) }
                     a.ui.buds_open = on
                     a.ui.buds_brief = false
                 }

@@ -26,13 +26,16 @@ pub struct ClaudeTrack {
     searched_ms: u64 = 0
     tail: notch.LineTail = notch.LineTail {}
     title: str = ""
-    turns: bool = false
+    /// When the newest prompt or reply was written; 0 before the first.
+    turn_ms: u64 = 0
     failed: bool = false
     phase: str = ""
     calls: Vec<notch.ClaudeCall> = []
     status: notch.Status = .Idle
     stamp: u64 = 0
     since: u64 = 0
+    /// `turn_ms` when `since` was set.
+    since_turn: u64 = 0
 }
 
 /// The fields used from one `sessions/<pid>.json`.
@@ -49,10 +52,15 @@ struct ClaudeEntry {
     started: u64 = 0
     updated: u64 = 0
     stamp: u64 = 0
+    /// When this process last took a prompt; older versions leave it out.
+    prompted: u64 = 0
     /// Of a background session.
     job: str = ""
     /// The background job that carries on this session, while its terminal only shows it.
     parked: str = ""
+    entrypoint: str = ""
+    /// The Claude app's own id for a session it hosts.
+    hosted: str = ""
 }
 
 /// Appends every live Claude Code session to `out`. Unreadable files are skipped.
@@ -74,8 +82,10 @@ pub fn claude_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch
         let at = claude_track(mut cache, e.id)
         cache.tracks[at].seen = true
         claude_follow(home, now_ms, e, mut cache.tracks[at])
-        let host = claude_host(live, e.job) ?? e.pid
-        out.push(claude_session(now_ms, host.to_u32(), e, mut cache.tracks[at]))
+        if claude_outranked(live, e, cache.tracks[at]) { continue }
+        let host = claude_host(live, e.job)
+        let s = claude_session(now_ms, (host ?? e.pid).to_u32(), e, mut cache.tracks[at])
+        if !claude_hidden(now_ms, e, host.is_some(), s) { out.push(move s) }
     }
     cache.tracks.retain { t => t.seen }
 }
@@ -91,6 +101,39 @@ priv fn claude_host(live: [notch.ClaudeEntry], job: str) -> Option<u64> {
     if job.is_empty() { return .None }
     for e in live { if e.parked == job { return .Some(e.pid) } }
     .None
+}
+
+/// Whether another process has the same session open and says more about it.
+priv fn claude_outranked(live: [notch.ClaudeEntry], e: notch.ClaudeEntry, t: notch.ClaudeTrack) -> bool {
+    for o in live {
+        if o.id != e.id || o.pid == e.pid || claude_job(live, o.parked) { continue }
+        let a = claude_rank(o, t)
+        let b = claude_rank(e, t)
+        if a > b || (a == b && (o.stamp > e.stamp || (o.stamp == e.stamp && o.pid > e.pid))) { return true }
+    }
+    false
+}
+
+/// A running turn counts most. A process that only opened the chat counts least, however recent it is.
+priv fn claude_rank(e: notch.ClaudeEntry, t: notch.ClaudeTrack) -> u64 {
+    if e.status == "busy" || e.status == "waiting" { 2 } else if claude_ran(e, t) { 1 } else { 0 }
+}
+
+/// Whether the newest turn belongs to this process. Opening an old chat starts a process too, and its transcript ends
+/// with a turn from before. Every version dates its transcript lines, and only newer ones write `promptedAt`.
+priv fn claude_ran(e: notch.ClaudeEntry, t: notch.ClaudeTrack) -> bool {
+    // The part read of a long transcript can lack a prompt or reply.
+    if t.turn_ms == 0 { return t.tail.clipped && e.prompted != 0 }
+    t.turn_ms >= e.started
+}
+
+/// Sessions that are open but hold nothing for the user.
+priv fn claude_hidden(now_ms: u64, e: notch.ClaudeEntry, hosted: bool, s: notch.Session) -> bool {
+    // The Claude app starts a process for every chat the user looks at.
+    if s.status is .Idle && e.entrypoint == "claude-desktop" { return true }
+    // The process of a background job outlives its work, and no terminal closes it.
+    if e.kind != "bg" || hosted { return false }
+    s.status is .Idle || (s.status is .Done && !just_ended(now_ms, s.since_ms))
 }
 
 /// The live process of a session, or `0`.
@@ -129,8 +172,11 @@ priv fn claude_entry(bytes: [u8]) -> notch.ClaudeEntry fails { std.json.Bad } {
             "waitingFor" => { e.waiting_for = f.value.as_str()? }
             "startedAt" => { e.started = f.value.as_u64()? }
             "updatedAt" => { e.updated = f.value.as_u64()? }
+            "promptedAt" => { e.prompted = f.value.as_u64()? }
             "statusUpdatedAt" => { e.stamp = f.value.as_u64()? }
             "jobId" => { e.job = f.value.as_str()? }
+            "entrypoint" => { e.entrypoint = f.value.as_str()? }
+            "hostSessionId" => { e.hosted = f.value.as_str()? }
             "parkedJobId" => { e.parked = f.value.as_str()? }
             _ => {}
         }
@@ -141,7 +187,9 @@ priv fn claude_entry(bytes: [u8]) -> notch.ClaudeEntry fails { std.json.Bad } {
 /// Finds the transcript if needed and applies its new lines.
 priv fn claude_follow(home: str, now_ms: u64, e: notch.ClaudeEntry, mut t: notch.ClaudeTrack) needs { std.sys.Fs } {
     if t.path.is_empty() {
-        if t.searched_ms != 0 && now_ms < t.searched_ms + CLAUDE_SEARCH_MS { return }
+        // A new status can mean that a first turn wrote its transcript and ended between two searches.
+        let same = e.stamp == 0 || e.stamp == t.stamp
+        if same && t.searched_ms != 0 && now_ms < t.searched_ms + CLAUDE_SEARCH_MS { return }
         t.searched_ms = now_ms
         t.path = claude_find(home, e)
         if t.path.is_empty() { return }
@@ -153,7 +201,6 @@ priv fn claude_follow(home: str, now_ms: u64, e: notch.ClaudeEntry, mut t: notch
         }
     }
     if got.reset { claude_forget(mut t) }
-    if t.tail.clipped { t.turns = true }
     let bytes = got.bytes.view_of()
     let from: u64 = 0
     for i in 0..bytes.len() {
@@ -165,7 +212,7 @@ priv fn claude_follow(home: str, now_ms: u64, e: notch.ClaudeEntry, mut t: notch
 }
 
 priv fn claude_forget(mut t: notch.ClaudeTrack) {
-    t.turns = false
+    t.turn_ms = 0
     t.failed = false
     t.phase = ""
     t.calls = []
@@ -196,13 +243,18 @@ priv fn claude_line(line: [u8], mut t: notch.ClaudeTrack) fails { std.json.Bad }
         "ai-title" => { t.title = c.str_or("aiTitle", "")? }
         "assistant" => {
             if c.bool_or("isSidechain", false)? { return }
-            t.turns = true
-            t.failed = c.bool_or("isApiErrorMessage", false)?
-            claude_blocks(c.field("message")?, mut t)?
+            let message = c.field("message")?
+            let failed = c.bool_or("isApiErrorMessage", false)?
+            // The CLI itself closes an interrupted turn this way when the chat is opened again.
+            if !failed && message.str_or("model", "")? == "<synthetic>" { return }
+            let at = agentlog_time(c, "timestamp")
+            t.turn_ms = std.num.max(t.turn_ms, at)
+            t.failed = failed
+            claude_blocks(message, at, mut t)?
         }
         "user" => {
             if c.bool_or("isSidechain", false)? || c.bool_or("isMeta", false)? { return }
-            claude_blocks(c.field("message")?, mut t)?
+            claude_blocks(c.field("message")?, agentlog_time(c, "timestamp"), mut t)?
         }
         "system" => {
             if c.str_or("subtype", "")? == "api_error" { t.phase = "Retrying after an API error" }
@@ -211,18 +263,19 @@ priv fn claude_line(line: [u8], mut t: notch.ClaudeTrack) fails { std.json.Bad }
     }
 }
 
-priv fn claude_blocks(message: std.json.Cursor, mut t: notch.ClaudeTrack) fails { std.json.Bad } {
+/// `at` is when the line was written.
+priv fn claude_blocks(message: std.json.Cursor, at: u64, mut t: notch.ClaudeTrack) fails { std.json.Bad } {
     let user = message.str_or("role", "")? == "user"
     let content = message.field("content")?
     if content.kind()? is .Str {
-        claude_prompt(content.as_str()?, mut t)
+        claude_prompt(content.as_str()?, at, mut t)
         return
     }
     while content.next_elem()? is .Some(b) {
         match b.str_or("type", "")? {
             "thinking" | "redacted_thinking" => { t.phase = "Thinking" }
             "text" => {
-                if user { claude_prompt(b.str_or("text", "")?, mut t) } else { t.phase = "Writing a reply" }
+                if user { claude_prompt(b.str_or("text", "")?, at, mut t) } else { t.phase = "Writing a reply" }
             }
             "tool_use" => {
                 let name = b.str_or("name", "")?
@@ -240,11 +293,11 @@ priv fn claude_blocks(message: std.json.Cursor, mut t: notch.ClaudeTrack) fails 
 }
 
 /// A typed prompt starts a turn; local commands and interruptions do not.
-priv fn claude_prompt(text: str, mut t: notch.ClaudeTrack) {
+priv fn claude_prompt(text: str, at: u64, mut t: notch.ClaudeTrack) {
     if text.starts_with("<local-command") || text.starts_with("<command-") || text.starts_with("<bash-") || text.starts_with("<system-reminder>") { return }
     t.calls = []
     t.failed = false
-    t.turns = true
+    t.turn_ms = std.num.max(t.turn_ms, at)
     t.phase = "Thinking"
 }
 
@@ -263,13 +316,16 @@ priv fn claude_asks(name: str) -> bool { name == "AskUserQuestion" || name == "E
 
 /// Joins what the CLI reports with what the transcript shows.
 priv fn claude_session(now_ms: u64, pid: u32, e: notch.ClaudeEntry, mut t: notch.ClaudeTrack) -> notch.Session {
+    let ran = claude_ran(e, t)
+    // An earlier process left these calls open, so nothing runs or asks for them now.
+    if !ran { t.calls = [] }
     let asking = t.calls.len() > 0 && claude_asks(t.calls[t.calls.len() - 1].name)
     // The CLI also reports "waiting" when the user opened a dialog such as /config between turns.
     let own_dialog = e.waiting_for == "dialog open" && t.calls.is_empty()
     let status: notch.Status = match e.status {
         "waiting" if !own_dialog => .NeedsYou
         "busy" => if asking { .NeedsYou } else { .Working }
-        _ => if t.failed { .Failed } else if t.turns { .Done } else { .Idle }
+        _ => if !ran { .Idle } else if t.failed { .Failed } else { .Done }
     }
     let activity = match status {
         .NeedsYou => claude_need(e.waiting_for, asking, t)
@@ -277,7 +333,10 @@ priv fn claude_session(now_ms: u64, pid: u32, e: notch.ClaudeEntry, mut t: notch
         _ => ""
     }
     let stamp = if e.stamp != 0 { e.stamp } else { e.started }
-    if stamp != t.stamp { t.since = stamp } else if status != t.status { t.since = now_ms }
+    // Closing a dialog also moves the stamp, but a finished turn keeps its time.
+    let kept = status == t.status && t.turn_ms == t.since_turn && (status is .Done || status is .Failed)
+    if stamp != t.stamp && !kept { t.since = stamp } else if status != t.status { t.since = now_ms }
+    t.since_turn = t.turn_ms
     t.stamp = stamp
     t.status = status
     let project = notch.project_name(e.cwd)
@@ -293,7 +352,20 @@ priv fn claude_session(now_ms: u64, pid: u32, e: notch.ClaudeEntry, mut t: notch
         since_ms: t.since
         updated_ms: std.num.max(std.num.max(e.updated, stamp), t.tail.modified_ms)
         pid
+        link: claude_link(e)
     }
+}
+
+/// The link that shows a session in the Claude app, or nothing for any other session.
+priv fn claude_link(e: notch.ClaudeEntry) -> str {
+    if e.entrypoint != "claude-desktop" || !e.hosted.starts_with("local_") { return "" }
+    // The id goes into a URL, so only plain characters pass.
+    for ch in e.hosted.chars() {
+        let u: u32 = ch
+        let plain = (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 45 || u == 95
+        if !plain { return "" }
+    }
+    "claude://claude.ai/epitaxy/${e.hosted}"
 }
 
 priv fn claude_need(waiting_for: str, asking: bool, t: notch.ClaudeTrack) -> str {

@@ -85,3 +85,30 @@ test "opencode shows nothing without a running process" {
         assert out.is_empty()
     }
 }
+
+test "opencode sessions from before the running processes are not live" {
+    let window: Vec<notch.OpencodeHost> = [OpencodeHost { pid: 1, cwd: "/w/a", tty: true, started_ms: 10_000_000 }]
+    let s = opencode_pick([], "")
+    s.cwd = "/w/a"
+    s.status = .Done
+    s.since_ms = 9_000_000
+    s.updated_ms = 9_000_000
+    assert !opencode_live(window, s, 10_000_001)
+    // A turn that finished in this window stays for as long as the window does.
+    s.since_ms = 11_000_000
+    assert opencode_live(window, s, 11_000_001)
+    assert opencode_live(window, s, 80_000_000)
+    // The background server runs in the folder of the window that started it, and stays when that closes.
+    let server: Vec<notch.OpencodeHost> = [OpencodeHost { pid: 2, cwd: "/w/a", tty: false, started_ms: 10_000_000 }]
+    assert opencode_live(server, s, 11_000_001)
+    assert !opencode_live(server, s, 80_000_000)
+    // Without a window in its folder it goes after a while, unless a turn runs.
+    s.cwd = "/w/b"
+    assert opencode_live(window, s, 11_000_001)
+    assert !opencode_live(window, s, 80_000_000)
+    s.status = .Working
+    assert opencode_live(window, s, 80_000_000)
+    // Cut off when its process died.
+    s.since_ms = 9_000_000
+    assert !opencode_live(window, s, 10_000_001)
+}

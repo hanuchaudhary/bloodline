@@ -11,3 +11,10 @@ test "the chosen display is sane" {
         let _ = reduce_motion()
     }
 }
+
+test "the login state can be read" {
+    provide { MacSys } {
+        let now = login_state()
+        assert now is .Off || now is .On || now is .Blocked
+    }
+}

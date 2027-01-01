@@ -1,0 +1,163 @@
+/// The closed notch grown by one row, to tell that a session has just finished or waits for the user.
+namespace notch
+
+/// How long the banner stays after the last session finished. One that needs the user has no such limit.
+pub const BANNER_HOLD_MS: u64 = 4000
+
+/// Sessions seen at work in `was` that have finished in `is`. One that is new or gone tells nothing about its outcome.
+pub fn just_finished(was: notch.Snapshot, is: notch.Snapshot, settings: notch.Settings) -> Vec<notch.Session> {
+    let out: Vec<notch.Session> = []
+    for x in is.sessions {
+        if !view_finished(x.status) || !settings.shows(x.provider) { continue }
+        for old in was.sessions {
+            if old.provider == x.provider && old.id == x.id {
+                if old.status is .Working || old.status is .NeedsYou { out.push(x.clone()) }
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn view_finished(s: notch.Status) -> bool { s is .Done || s is .Failed }
+
+/// Sessions that need the user in `is` and did not in `was`. One seen for the first time counts: it waits all the same.
+pub fn just_needing(was: notch.Snapshot, is: notch.Snapshot, settings: notch.Settings) -> Vec<notch.Session> {
+    let out: Vec<notch.Session> = []
+    for x in is.sessions {
+        if !(x.status is .NeedsYou) || !settings.shows(x.provider) { continue }
+        let known = false
+        for old in was.sessions {
+            if old.provider == x.provider && old.id == x.id && old.status is .NeedsYou { known = true }
+        }
+        if !known { out.push(x.clone()) }
+    }
+    out
+}
+
+/// What a new snapshot brought.
+@derive(Copy, Eq, Show)
+pub struct News {
+    pub finished: bool
+    pub needs: bool
+}
+
+/// Whether the open panel shows the list of agents, and not another page.
+pub fn UiState.lists(s: notch.UiState) -> bool {
+    s.expanded && !s.settings_open && !s.buds_brief && view_buds_page(s).is_none()
+}
+
+/// Takes in a new snapshot, updates the banner and tells what is new. What happens in the sessions `looked`, which
+/// the user is looking at, is no news.
+pub fn UiState.see(mut s: notch.UiState, move snap: notch.Snapshot, looked: [str] = []) -> notch.News {
+    let all = just_finished(s.snap, snap, s.settings)
+    let needing = just_needing(s.snap, snap, s.settings)
+    all.retain { x => !view_among(looked, x.id) }
+    needing.retain { x => !view_among(looked, x.id) }
+    let news = notch.News { finished: !all.is_empty(), needs: !needing.is_empty() }
+    if s.lists() {
+        // The user sees it there already.
+        s.snap = move snap
+        return news
+    }
+    for x in needing { all.push(x.clone()) }
+    if s.banner_on {
+        for old in s.banner {
+            if !s.settings.shows(old.provider) || view_among(looked, old.id) || view_holds(all, old) { continue }
+            // A finished session that is gone stays, but one that went on is no longer finished.
+            let now: Option<notch.Session> = if view_finished(old.status) { .Some(old.clone()) } else { .None }
+            for x in snap.sessions { if x.provider == old.provider && x.id == old.id { now = .Some(x.clone()) } }
+            if now is .Some(x) { if view_finished(x.status) || x.status is .NeedsYou { all.push(x.clone()) } }
+        }
+    }
+    s.snap = move snap
+    view_tell(mut s, move all)
+    news
+}
+
+priv fn view_among(ids: [str], id: str) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+priv fn view_holds(all: [notch.Session], x: notch.Session) -> bool {
+    for a in all { if a.provider == x.provider && a.id == x.id { return true } }
+    false
+}
+
+/// Puts `all` on the banner, or ends it. The last ones stay for the row to fade out with.
+priv fn view_tell(mut s: notch.UiState, move all: Vec<notch.Session>) {
+    s.banner_on = !all.is_empty()
+    if !s.banner_on { return }
+    // Those that wait for the user first, then failed ones, then the newest.
+    all.sort_by { (a: notch.Session, b: notch.Session) -> std.Ordering =>
+        if a.status == b.status { b.since_ms.cmp(a.since_ms) } else { a.status.rank().cmp(b.status.rank()) }
+    }
+    s.banner = move all
+}
+
+/// Takes finished sessions off the banner, and `id`, which the user has just opened. Others still wait for the user.
+pub fn UiState.keep_needing(mut s: notch.UiState, id: str) {
+    if !s.banner_on { return }
+    let left: Vec<notch.Session> = []
+    for x in s.banner { if x.status is .NeedsYou && x.id != id && s.settings.shows(x.provider) { left.push(x.clone()) } }
+    view_tell(mut s, move left)
+}
+
+/// Takes the sessions `looked` off the banner.
+pub fn UiState.looked(mut s: notch.UiState, looked: [str]) {
+    if !s.banner_on || looked.is_empty() { return }
+    let left = s.banner.clone()
+    left.retain { x => !view_among(looked, x.id) }
+    view_tell(mut s, move left)
+}
+
+/// Wide enough for the row, and never narrower than the ears.
+priv fn view_banner_w(s: notch.UiState) -> f32 { std.num.max<f32>(VIEW_BANNER_W, view_rest_w(s, 1.0)) }
+
+/// The row below the camera, `seen` from 0 to 1.
+priv fn view_banner(s: notch.UiState, mut v: ui.View<notch.Msg>, top: f32, seen: f32) {
+    if s.banner.is_empty() { return }
+    let x = s.banner[0]
+    let more = s.banner.len() - 1
+    let w = view_banner_w(s)
+    let st = v.style(ui.Style { opacity: seen, group_opacity: true })
+    v.col("banner", ui.Box { w: .Fixed(w), h: .Fixed(top + VIEW_BANNER_H), pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 }, style: st }) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(VIEW_BANNER_H), align: .Center, gap: 9.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 16.0, bottom: 4.0 } }) { mut v =>
+            let who = provider_name(x.provider)
+            let asks = x.status is .NeedsYou
+            let state = if asks && !x.activity.is_empty() { x.activity.clone() } else { status_name(x.status) }
+            if s.banner_on && !s.expanded {
+                v.on_click(.Open(x.provider, x.id.clone(), x.pid))
+                v.describe_label("${x.title}, ${state}, ${who}${if more > 0 { ", and ${more} more" } else { "" }}")
+                v.describe_click_label("Open terminal")
+            }
+            view_glyph(s, x.provider, x.status, false, mut v, 0.0)
+            let title = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+            let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
+            let extra = if more > 0 { "+${more} more" } else { "" }
+            // A point of slack each, so that rounding cannot cut a letter.
+            // A question can be long, so it has a line of its own.
+            let state_w = if asks { 0.0 } else { v.measure_text(state, small) + 1.0 }
+            let extra_w = if more > 0 { v.measure_text(extra, small) + 1.0 } else { 0.0 }
+            let room = w - 28.0 - VIEW_GLYPH - if asks { 9.0 } else { 18.0 } - state_w - if more > 0 { extra_w + 9.0 } else { 0.0 }
+            let shown = view_fit(mut v, x.title, room, title)
+            v.col("text", ui.Box {}) { mut v =>
+                v.decorative()
+                v.text_box("title", shown, .Fill, .Fixed(16.0), v.style(ui.Style { font: title, color: .Some(view_white(1.0)) }))
+                if asks {
+                    let line = view_fit(mut v, state, room, small)
+                    v.text_box("asks", line, .Fill, .Fixed(15.0), v.style(ui.Style { font: small, color: .Some(view_ink(x.status)) }))
+                }
+            }
+            if more > 0 {
+                v.text_box("more", extra, .Fixed(extra_w), .Fixed(15.0), v.style(ui.Style { font: small, color: .Some(view_soft(.Black)) }))
+                v.decorative()
+            }
+            if !asks {
+                v.text_box("state", state, .Fixed(state_w), .Fixed(15.0), v.style(ui.Style { font: small, color: .Some(view_ink(x.status)) }))
+                v.decorative()
+            }
+        }
+    }
+}

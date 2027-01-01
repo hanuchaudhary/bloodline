@@ -6,6 +6,9 @@ namespace notch
 
 /// A version 1 turn that stopped writing this long ago was cut off.
 const OPENCODE_STALE_MS: u64 = 1_800_000
+/// A finished session without a window in its folder is news for this long. The background server never says
+/// which sessions somebody still looks at, and it outlives every window.
+const OPENCODE_LOOSE_MS: u64 = 1_800_000
 
 /// The last answer from the database.
 pub struct OpencodeCache {
@@ -20,6 +23,7 @@ struct OpencodeHost {
     pid: u32
     cwd: str
     tty: bool
+    started_ms: u64 = 0
 }
 
 /// The argument of a tool call worth showing.
@@ -61,16 +65,28 @@ pub fn opencode_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: not
     let hosts: Vec<notch.OpencodeHost> = []
     for p in procs {
         if !notch.project_name(p.command).starts_with("opencode") { continue }
-        hosts.push(OpencodeHost { pid: p.pid, cwd: peek_cwd(p.pid), tty: !p.tty.is_empty() })
+        hosts.push(OpencodeHost { pid: p.pid, cwd: peek_cwd(p.pid), tty: !p.tty.is_empty(), started_ms: notch.PeekSys.started(p.pid) })
     }
     if hosts.is_empty() { return }
     opencode_refresh(home, now_ms, mut cache)
     for s in cache.sessions {
         if s.updated_ms + AGENTLOG_DAY_MS < now_ms && s.status != .Working { continue }
+        if !opencode_live(hosts, s, now_ms) { continue }
         let row = s.clone()
         row.pid = opencode_pid(hosts, s.cwd)
         out.push(move row)
     }
+}
+
+/// Whether a running process can still have session `s` open. The database keeps every session, so one that has
+/// been silent since before a process started belonged to an earlier one.
+priv fn opencode_live(hosts: [notch.OpencodeHost], s: notch.Session, now_ms: u64) -> bool {
+    let sign = std.num.max(s.updated_ms, s.since_ms)
+    let loose = s.status is .Working || s.status is .NeedsYou || sign + OPENCODE_LOOSE_MS >= now_ms
+    for h in hosts {
+        if h.started_ms <= sign && ((h.tty && h.cwd == s.cwd) || loose) { return true }
+    }
+    false
 }
 
 /// The process working in `cwd`, one with a terminal first.

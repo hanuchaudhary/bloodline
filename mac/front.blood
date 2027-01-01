@@ -1,0 +1,51 @@
+/// Whether the user is already looking at a session, from the app in front.
+namespace notch
+
+/// Bundle path of the app in front, such as `/Applications/iTerm.app`; empty when unknown.
+pub fn front_app() -> str needs { notch.MacSys } {
+    let out: Vec<u8> = Vec.filled(1024, 0)
+    let n = MacSys.front(mut out)
+    std.text.from_utf8_lossy(out[0..n.to_u64()])
+}
+
+/// The ids in `xs` that the user can see: their terminal app is `front`, or the Claude app is and shows that chat.
+pub fn looked_at(home: str, front: str, xs: [notch.Session], procs: [notch.Proc]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if front.is_empty() { return out }
+    for x in xs {
+        let ahead = false
+        for t in jump_plan(x.pid, procs).targets { if t.app == front { ahead = true } }
+        if ahead && (x.link.is_empty() || claude_chat_open(home, project_name(x.link))) { out.push(x.id.clone()) }
+    }
+    out
+}
+
+/// Whether `chat` is the one the Claude app showed last. It notes in a file of each chat when that had the focus.
+priv fn claude_chat_open(home: str, chat: str) -> bool needs { std.sys.Fs } {
+    let root = std.path.join(home, "Library/Application Support/Claude/claude-code-sessions")
+    let files: Vec<str> = []
+    for account in front_list(root) { for org in front_list(account) { for f in front_list(org) {
+        let name = project_name(f)
+        if name.starts_with("local_") && name.ends_with(".json") { files.push(f.clone()) }
+    } } }
+    let mine: u64 = 0
+    for f in files { if project_name(f) == "$chat.json" { mine = std.num.max(mine, claude_focused(f)) } }
+    if mine == 0 { return false }
+    for f in files {
+        // A file not written since cannot hold a later time, which spares reading most of them.
+        let st = (try std.sys.Fs.stat(f)).ok()
+        if st is .Some(s) { if linetail_ms(s.modified) >= mine && claude_focused(f) > mine { return false } }
+    }
+    true
+}
+
+priv fn front_list(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } { out.push(std.path.join(dir, f.name)) }
+    out
+}
+
+priv fn claude_focused(path: str) -> u64 needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return 0 }
+    agentlog_u64(std.json.Cursor.new(bytes), "lastFocusedAt")
+}

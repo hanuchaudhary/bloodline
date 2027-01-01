@@ -15,12 +15,17 @@ pub struct CopilotCache {
 
 pub fn CopilotCache.new() -> notch.CopilotCache { notch.CopilotCache {} }
 
+/// One `inuse.<pid>.lock` file.
+struct CopilotLock {
+    pid: u32
+    made_ms: u64
+}
+
 struct CopilotTrack {
     id: str
     seen: bool = true
     dir_stamp: u64 = 0
-    /// Processes named by the folder's lock files.
-    locks: Vec<u32> = []
+    locks: Vec<notch.CopilotLock> = []
     info_stamp: u64 = 0
     cwd: str = ""
     summary: str = ""
@@ -35,7 +40,7 @@ struct CopilotTrack {
 }
 
 /// Appends every live Copilot session to `out`.
-pub fn copilot_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.CopilotCache, mut out: Vec<notch.Session>) needs { std.sys.Fs } {
+pub fn copilot_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notch.CopilotCache, mut out: Vec<notch.Session>) needs { std.sys.Fs, notch.PeekSys } {
     let pids: Vec<u32> = []
     for p in procs {
         let name = notch.project_name(p.command)
@@ -54,10 +59,9 @@ pub fn copilot_scan(home: str, now_ms: u64, procs: [notch.Proc], mut cache: notc
         cache.tracks.retain { t => t.seen }
     }
     for t in mut cache.tracks {
-        let pid = copilot_owner(t.locks, pids)
-        if pid == 0 { continue }
+        let .Some(lock) = copilot_owner(t.locks, pids) else { continue }
         copilot_follow(std.path.join(root, t.id), mut t)
-        if copilot_session(t, now_ms, pid) is .Some(s) { out.push(s.clone()) }
+        if copilot_session(t, now_ms, lock) is .Some(s) { out.push(s.clone()) }
     }
 }
 
@@ -81,26 +85,33 @@ priv fn copilot_locks(dir: str, mut t: notch.CopilotTrack) needs { std.sys.Fs } 
     for f in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } {
         if !f.name.starts_with("inuse.") || !f.name.ends_with(".lock") || f.name.len() < 12 { continue }
         let pid = (try std.num.parse_u64(f.name[6..f.name.len() - 5])).ok()
-        if pid is .Some(n) { t.locks.push(n.to_u32()) }
+        if pid is .Some(n) {
+            let st = (try std.sys.Fs.stat(std.path.join(dir, f.name))).ok()
+            t.locks.push(CopilotLock { pid: n.to_u32(), made_ms: if st is .Some(s) { notch.linetail_ms(s.modified) } else { 0 } })
+        }
     }
 }
 
-priv fn copilot_owner(locks: [u32], pids: [u32]) -> u32 {
+/// The lock of a running process. One that started after the lock was made only got the same number again.
+priv fn copilot_owner(locks: [notch.CopilotLock], pids: [u32]) -> Option<notch.CopilotLock> needs { notch.PeekSys } {
     for l in locks {
-        for p in pids { if l == p { return l } }
+        for p in pids {
+            if l.pid == p && notch.PeekSys.started(p) <= l.made_ms + 1000 { return .Some(l.clone()) }
+        }
     }
-    0
+    .None
 }
 
-priv fn copilot_session(t: notch.CopilotTrack, now_ms: u64, pid: u32) -> Option<notch.Session> {
-    // A leftover lock may name a reused pid, so an old log is not live.
+priv fn copilot_session(t: notch.CopilotTrack, now_ms: u64, lock: notch.CopilotLock) -> Option<notch.Session> {
     if t.closed || (t.tail.modified_ms > 0 && t.tail.modified_ms + AGENTLOG_DAY_MS < now_ms) { return .None }
     let v = t.turn.view(if t.intent.is_empty() { "Thinking" } else { t.intent }, false)
     let title = if t.summary.is_empty() { t.first_message.clone() } else { t.summary.clone() }
+    // There is no log before the first prompt.
+    let quiet = if t.tail.modified_ms == 0 { lock.made_ms } else { t.tail.modified_ms }
     .Some(Session {
         provider: .Copilot, id: t.id.clone(), title: agentlog_title(title, t.cwd), project: notch.project_name(t.cwd)
         cwd: t.cwd.clone(), status: v.status, activity: v.activity.clone()
-        since_ms: if v.since == 0 { t.tail.modified_ms } else { v.since }, updated_ms: t.tail.modified_ms, pid
+        since_ms: if v.since == 0 { quiet } else { v.since }, updated_ms: quiet, pid: lock.pid
     })
 }
 
