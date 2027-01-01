@@ -4,6 +4,8 @@ Your coding agents, alive in the MacBook notch. Bloodline shows what Claude Code
 are doing, tells you when one needs you or finishes, and jumps to its terminal or the Claude app with a click. It also shows
 and controls Nothing and CMF earbuds, tested with CMF Buds 2.
 
+<img src="docs/open.png" width="456" alt="The open notch listing four sessions: one needs approval, one failed, one is working and one is done">
+
 It only reads the agents' own files, and never writes to them.
 
 ## Install
@@ -15,8 +17,8 @@ There is no download yet, so you build the app yourself. You need:
 - [Blood](https://blood-lang.org) 0.0.28, in `~/.blood/bin`
 
 ```sh
-git clone https://github.com/hanuchaudhary/notch.git
-cd notch
+git clone https://github.com/hanuchaudhary/bloodline.git
+cd bloodline
 sh tools/bundle.sh
 ditto build/Bloodline.app /Applications/Bloodline.app
 open /Applications/Bloodline.app
@@ -52,13 +54,15 @@ sh tools/bundle.sh && open build/Bloodline.app
 
 | Folder | Holds |
 |---|---|
-| `app` | the window, timers and messages |
-| `view` | everything drawn |
-| `agents` | one reader for each agent, and the scanner thread |
-| `buds` | the earbuds' protocol |
-| `mac` | macOS: windows, Core Animation, Bluetooth, processes, terminal jump |
-| `model` | shared types and settings |
-| `tests`, `tools`, `assets` | tests, build scripts and icon, provider logos |
+| `src/app` | the window, timers and messages |
+| `src/view` | everything drawn |
+| `src/agents` | one reader for each agent, and the scanner thread |
+| `src/buds` | the earbuds' protocol |
+| `src/mac` | macOS: windows, Core Animation, Bluetooth, processes, terminal jump |
+| `src/model` | shared types and settings |
+| `tests` | tests |
+| `tools` | build script, icon, and review pictures of every state |
+| `assets`, `docs` | provider logos, pictures for this page |
 
 ## License
 
